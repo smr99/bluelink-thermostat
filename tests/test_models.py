@@ -287,6 +287,28 @@ def test_thermostat_status_reads_system_mode_from_user_setting_02():
     assert ThermostatStatus({"User_Setting_02": "2"}).system_mode == "cool"
 
 
+@pytest.mark.parametrize("flags, mode, activity", [
+    ("001010000", "1", "heating"),  # Seen live
+    ("000010000", "1", "fan"),  # Seen live, with the fan set to on
+    ("100010000", "2", "cooling"),  # From another thermostat, like the next
+    ("000000000", "2", "idle"),
+    ("001010000", "0", "heating"),
+    ("100010000", "0", "cooling"),
+    ("100010000", "1", "heating"),  # A heat pump, presumably
+    ("101010000", "1", "heating"),
+    ("000110000", "1", None),  # Something unknown is running
+    ("000010001", "1", None),
+    ("0000100", "1", None),
+    ("00002000x", "1", None),
+])
+def test_thermostat_status_reads_activity_from_status_07(flags, mode, activity):
+    assert ThermostatStatus({"Status_07": flags, "User_Setting_02": mode}).activity == activity
+
+
+def test_activity_is_unknown_when_not_reported():
+    assert ThermostatStatus({}).activity is None
+
+
 def test_thermostat_status_reads_hold_active_from_status_04():
     assert ThermostatStatus({"Status_04": "0"}).hold_active is False
     assert ThermostatStatus({"Status_04": "1"}).hold_active is True

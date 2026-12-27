@@ -34,6 +34,23 @@ async def test_entities(hass, entry):
     assert (device.name, device.manufacturer, device.serial_number) == ("Hallway", "Braeburn", "SIM1")
 
 
+@pytest.mark.parametrize("state, action", [
+    ({}, "heating"),  # The room is at 20 °C and the setpoint is 21 °C
+    ({"User_Setting_03": "1"}, "heating"),
+    ({"User_Setting_04": "38"}, "idle"),
+    ({"User_Setting_04": "38", "User_Setting_03": "1"}, "fan"),
+    ({"User_Setting_02": "2"}, "idle"),
+    ({"User_Setting_02": "2", "User_Setting_05": "38"}, "cooling"),
+    ({"User_Setting_02": "0"}, "off"),
+    ({"User_Setting_02": "0", "User_Setting_03": "1"}, "fan"),
+    ({"Status_07": ""}, None),
+])
+async def test_what_is_running(hass, entry, sim, state, action):
+    sim.state.update(state)
+    await entry.runtime_data.async_refresh()
+    assert hass.states.get(CLIMATE).attributes.get("hvac_action") == action
+
+
 async def test_unload(hass, entry):
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert hass.states.get(CLIMATE).state == "unavailable"

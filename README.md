@@ -31,6 +31,10 @@ and cool modes, a setpoint, fan modes, and these presets:
 
 Changing the setpoint while following the schedule also starts an override.
 
+It also shows whether the system is heating, cooling, only running the fan, or idle,
+in the `hvac_action` attribute. This is what the thermostat last reported, so it can be
+a few minutes behind. Which signal means cooling was worked out on another model.
+
 Turning the climate entity on returns it to the last mode used, or to heat if that
 isn't known.
 
@@ -160,6 +164,9 @@ with `.venv/bin/python dev-app.py`. It needs `BLUELINK_USERNAME` and
 
 Learned the basic API from Mason Ohnx's Homebridge bluelink smart connect
 https://github.com/ohnx/homebridge-bluelink-smart-connect
+
+Learned how system activity is reported from Jahdai Cintron's Braeburn BlueLink integration
+https://github.com/jahdaic/Braeburn-BlueLink-HA
 
 ## Licence
 

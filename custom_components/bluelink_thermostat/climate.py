@@ -7,6 +7,7 @@ from homeassistant.components.climate import (
     ATTR_HVAC_MODE,
     ClimateEntity,
     ClimateEntityFeature,
+    HVACAction,
     HVACMode,
 )
 from homeassistant.const import ATTR_TEMPERATURE, PRECISION_TENTHS, UnitOfTemperature
@@ -139,6 +140,14 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
         """Return the system mode."""
         mode = self._writer.pending(MODE) or self._status.system_mode
         return HVACMode(mode) if mode in HVAC_MODES else None
+
+    @property
+    def hvac_action(self) -> HVACAction | None:
+        """Return what the equipment is doing, as last reported."""
+        activity = self._status.activity
+        if activity == HVACAction.IDLE and self.hvac_mode == HVACMode.OFF:
+            return HVACAction.OFF
+        return HVACAction(activity) if activity else None
 
     @property
     def native_target_temperature(self) -> float | None:

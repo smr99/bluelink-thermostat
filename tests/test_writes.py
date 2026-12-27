@@ -168,6 +168,16 @@ async def report_mode(entry, sim, value):
     await entry.runtime_data.async_refresh()
 
 
+async def test_running_state_waits_for_the_thermostat(hass, entry, sim):
+    sim.plan = ["drop", "apply"]
+    assert attr(hass, "hvac_action") == "heating"
+    await call(hass, "turn_off")
+    assert hass.states.get(CLIMATE).state == "off"
+    assert attr(hass, "hvac_action") == "heating"  # The furnace is still on
+    await settle(hass, entry)
+    assert attr(hass, "hvac_action") == "off"
+
+
 @pytest.mark.parametrize("mode, value", [("heat", 1), ("cool", 2)])
 async def test_turn_on_returns_to_the_last_mode(hass, entry, sim, mode, value):
     await call(hass, "set_hvac_mode", hvac_mode=mode)

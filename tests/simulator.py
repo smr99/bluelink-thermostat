@@ -73,6 +73,15 @@ class Simulator:
         self.server.shutdown()
         self.server.server_close()
 
+    def flags(self):
+        """Status_07: what is running, from the mode, fan and temperatures."""
+        mode = self.state.get("User_Setting_02")
+        room = (int(self.state.get("Status_01", 6800)) / 100 - 32) / 1.8
+        heat = mode == "1" and room < int(self.state.get("User_Setting_04", 0)) / 2
+        cool = mode == "2" and room > int(self.state.get("User_Setting_05", 99)) / 2
+        fan = heat or cool or self.state.get("User_Setting_03") == "1"
+        return f"{cool:d}0{heat:d}0{fan:d}0000"
+
     def device(self):
         with self.lock:
             return {
@@ -83,7 +92,7 @@ class Simulator:
                 "geofence": {"latitude": 12.34567}, "geofence_enabled": False,
                 "device_detail_url": f"/device/{UUID}/",
                 "product": {"name": "Simulated", "vendor": {"name": "Braeburn"}},
-                "state_data": dict(self.state),
+                "state_data": {"Status_07": self.flags(), **self.state},
             }
 
     def apply(self, body):

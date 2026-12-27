@@ -322,6 +322,29 @@ class ThermostatStatus(JsonWrapper):
         return self.setpoint_for_mode(self.system_mode)
 
     @property
+    def activity(self):
+        """What the equipment is doing: "heating", "cooling", "fan" or "idle".
+
+        None if unknown. Status_07 is a row of flags. Seen live: the third is 1
+        while heating and the fifth while the fan runs. The first was 1 while
+        cooling, and all were 0 when idle, on another thermostat
+        (jahdaic/Braeburn-BlueLink-HA). That would make the first the
+        compressor, so it is taken to mean heating in heat mode, as on a heat
+        pump. The other flags are unknown.
+        """
+        flags = str(self._data.get('Status_07', ''))
+        if len(flags) != 9 or set(flags) - {'0', '1'}:
+            return None
+        compressor, _, heat, _, fan = (flag == '1' for flag in flags[:5])
+        if heat or (compressor and self.system_mode == 'heat'):
+            return 'heating'
+        if compressor:
+            return 'cooling'
+        if '1' in flags[1:4] + flags[5:]:
+            return None  # Something unknown is running, so don't guess
+        return 'fan' if fan else 'idle'
+
+    @property
     def is_celsius(self):
         """True/False for the thermostat's display unit, None if unknown.
 
