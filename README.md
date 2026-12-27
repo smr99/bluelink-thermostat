@@ -156,6 +156,11 @@ http://localhost:8098.
 with `.venv/bin/python dev-app.py`. It needs `BLUELINK_USERNAME` and
 `BLUELINK_PASSWORD`, which can be in a `.env` file.
 
+## Credits
+
+Learned the basic API from Mason Ohnx's Homebridge bluelink smart connect
+https://github.com/ohnx/homebridge-bluelink-smart-connect
+
 ## Licence
 
 [MIT](LICENSE)
