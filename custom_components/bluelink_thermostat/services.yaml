@@ -1,0 +1,47 @@
+set_schedule:
+  target:
+    entity:
+      integration: bluelink_thermostat
+      domain: climate
+  fields:
+    days:
+      required: true
+      example: '["mon", "tue"]'
+      selector:
+        select:
+          multiple: true
+          translation_key: day
+          options: [mon, tue, wed, thu, fri, sat, sun]
+    period:
+      required: true
+      example: night
+      selector:
+        select:
+          translation_key: period
+          options: [morning, day, evening, night]
+    start_time:
+      example: "22:10"
+      selector:
+        time:
+    heat_c:
+      example: 19
+      selector:
+        number:
+          min: 5
+          max: 37
+          step: 0.5
+          unit_of_measurement: °C
+          mode: box
+    cool_c:
+      example: 25
+      selector:
+        number:
+          min: 5
+          max: 37
+          step: 0.5
+          unit_of_measurement: °C
+          mode: box
+    based_on:
+      advanced: true
+      selector:
+        object:

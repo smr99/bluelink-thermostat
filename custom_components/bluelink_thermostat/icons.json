@@ -1,0 +1,17 @@
+{
+  "services": {"set_schedule": {"service": "mdi:calendar-edit"}},
+  "entity": {
+    "binary_sensor": {"geofence": {"default": "mdi:map-marker-radius"}},
+    "button": {"cancel_hold": {"default": "mdi:calendar-sync"}},
+    "calendar": {"schedule": {"default": "mdi:calendar-clock"}},
+    "sensor": {
+      "override_until": {"default": "mdi:timer-outline"},
+      "schedule": {"default": "mdi:calendar-clock"},
+      "wifi_ssid": {"default": "mdi:wifi"},
+      "timezone": {"default": "mdi:map-clock"},
+      "state_version": {"default": "mdi:counter"},
+      "mcu_update_attempt": {"default": "mdi:update"},
+      "mcu_update_last_version": {"default": "mdi:chip"}
+    }
+  }
+}

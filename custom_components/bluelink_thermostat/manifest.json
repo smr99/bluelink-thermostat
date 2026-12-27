@@ -1,0 +1,15 @@
+{
+  "domain": "bluelink_thermostat",
+  "name": "BlueLink Thermostat",
+  "after_dependencies": ["frontend"],
+  "codeowners": ["@smr99"],
+  "config_flow": true,
+  "dependencies": ["http"],
+  "documentation": "https://github.com/smr99/bluelink-thermostat",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/smr99/bluelink-thermostat/issues",
+  "loggers": ["custom_components.bluelink_thermostat"],
+  "requirements": [],
+  "version": "0.8.1"
+}

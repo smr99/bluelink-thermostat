@@ -1,0 +1,173 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Log in to BlueLink",
+        "description": "Use the same account as the BlueLink Smart Connect mobile app.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Log in again",
+        "description": "BlueLink no longer accepts the saved password for {username}.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach BlueLink. Try again shortly.",
+      "invalid_auth": "BlueLink rejected the username or password.",
+      "unknown": "Unexpected response from BlueLink. See the log for details."
+    },
+    "abort": {
+      "already_configured": "This account is already set up.",
+      "reauth_successful": "Logged in again."
+    }
+  },
+  "entity": {
+    "climate": {
+      "thermostat": {
+        "state_attributes": {
+          "fan_mode": {
+            "state": {
+              "circulate": "Circulate"
+            }
+          },
+          "preset_mode": {
+            "state": {
+              "schedule": "Schedule",
+              "hold": "Hold",
+              "override": "Override"
+            }
+          }
+        }
+      }
+    },
+    "binary_sensor": {
+      "geofence": {
+        "name": "Geofencing"
+      }
+    },
+    "button": {
+      "cancel_hold": {
+        "name": "Cancel hold"
+      }
+    },
+    "calendar": {
+      "schedule": {
+        "name": "Schedule"
+      }
+    },
+    "sensor": {
+      "override_until": {
+        "name": "Override until"
+      },
+      "last_seen": {
+        "name": "Last seen"
+      },
+      "schedule": {
+        "name": "Schedule period",
+        "state": {
+          "morning": "Morning",
+          "day": "Day",
+          "evening": "Evening",
+          "night": "Night"
+        }
+      },
+      "wifi_ssid": {
+        "name": "Wi-Fi network"
+      },
+      "timezone": {
+        "name": "Account timezone"
+      },
+      "state_version": {
+        "name": "State version"
+      },
+      "mcu_update_attempt": {
+        "name": "Firmware update attempts"
+      },
+      "mcu_update_last_version": {
+        "name": "Last firmware update version"
+      }
+    }
+  },
+  "exceptions": {
+    "no_setpoint_when_off": {
+      "message": "Choose heat or cool before setting a temperature."
+    },
+    "schedule_not_editable": {
+      "message": "The schedule can only be edited when the thermostat is set to Celsius and its whole schedule can be read."
+    },
+    "schedule_order": {
+      "message": "Each period must start later than the one before it: morning, day, evening, then night."
+    },
+    "schedule_time_step": {
+      "message": "Start times must be in steps of {step} minutes."
+    },
+    "schedule_setpoint": {
+      "message": "Setpoints must be from {low} to {high} °C, in steps of {step} °C."
+    },
+    "schedule_no_change": {
+      "message": "Give a start time, a heat setpoint or a cool setpoint to change."
+    },
+    "schedule_changed": {
+      "message": "The schedule has changed since you started editing it. Check it and try again."
+    }
+  },
+  "services": {
+    "set_schedule": {
+      "name": "Set schedule",
+      "description": "Changes one period of a thermostat's weekly schedule on the days you choose. Anything you leave out stays the same.",
+      "fields": {
+        "days": {
+          "name": "Days",
+          "description": "Days to change."
+        },
+        "period": {
+          "name": "Period",
+          "description": "Period to change."
+        },
+        "start_time": {
+          "name": "Start time",
+          "description": "When the period starts, in steps of 10 minutes."
+        },
+        "heat_c": {
+          "name": "Heat setpoint",
+          "description": "Setpoint in °C when heating."
+        },
+        "cool_c": {
+          "name": "Cool setpoint",
+          "description": "Setpoint in °C when cooling."
+        },
+        "based_on": {
+          "name": "Based on",
+          "description": "Refuse the change if these days are no longer like this. Uses the program attributes of the schedule period sensor."
+        }
+      }
+    }
+  },
+  "selector": {
+    "day": {
+      "options": {
+        "mon": "Monday",
+        "tue": "Tuesday",
+        "wed": "Wednesday",
+        "thu": "Thursday",
+        "fri": "Friday",
+        "sat": "Saturday",
+        "sun": "Sunday"
+      }
+    },
+    "period": {
+      "options": {
+        "morning": "Morning",
+        "day": "Day",
+        "evening": "Evening",
+        "night": "Night"
+      }
+    }
+  }
+}

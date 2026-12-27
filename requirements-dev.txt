@@ -1,0 +1,7 @@
+# pytest-homeassistant-custom-component has no release for this version of
+# Home Assistant, so tests/conftest.py starts a minimal core itself.
+homeassistant==2026.12.3
+pytest
+pytest-asyncio
+pytest-xdist
+python-dotenv
