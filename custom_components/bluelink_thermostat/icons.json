@@ -5,6 +5,7 @@
     "button": {"cancel_hold": {"default": "mdi:calendar-sync"}},
     "calendar": {"schedule": {"default": "mdi:calendar-clock"}},
     "sensor": {
+      "target_temperature": {"default": "mdi:thermostat"},
       "override_until": {"default": "mdi:timer-outline"},
       "schedule": {"default": "mdi:calendar-clock"},
       "wifi_ssid": {"default": "mdi:wifi"},

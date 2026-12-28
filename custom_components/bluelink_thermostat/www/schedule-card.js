@@ -195,6 +195,7 @@ class BluelinkScheduleCard extends HTMLElement {
     this._progress = make("p", { className: "note" });
     this._progress.setAttribute("role", "status");
     this._message = make("p", { className: "note" });
+    this._unit = make("span");
     this._legend = make(
       "p",
       { className: "legend" },
@@ -202,7 +203,8 @@ class BluelinkScheduleCard extends HTMLElement {
       make("span", { className: "heat", textContent: "heat" }),
       " / ",
       make("span", { className: "cool", textContent: "cool" }),
-      " in °C"
+      " in ",
+      this._unit
     );
     this._grid = make("div", { className: "grid" });
     this._grid.append(
@@ -248,14 +250,14 @@ class BluelinkScheduleCard extends HTMLElement {
     const programs = DAYS.map((_, day) => this._program(day));
     const any = programs.some(Boolean);
     const complete = programs.every(Boolean);
-    const celsius = any && programs.every((p) => !p || p.morning.heat_c !== null);
-    this._editable = complete && celsius && !!climate;
+    const unit = sensor?.attributes.temperature_unit;
+    this._editable = complete && !!unit && !!climate;
     let message = "";
     if (!sensor) message = `${this._config.entity} wasn't found.`;
     else if (sensor.state === "unavailable") {
       message = "The thermostat is offline, so its schedule can't be shown.";
     } else if (!any) message = "The thermostat's schedule couldn't be read.";
-    else if (!celsius) message = "The schedule can only be edited when the thermostat is set to Celsius.";
+    else if (!unit) message = "The thermostat's temperature unit couldn't be read, so the schedule can't be edited.";
     else if (!complete) message = "Part of the schedule couldn't be read, so it can't be edited.";
     else if (!climate) message = "The thermostat's climate entity wasn't found, so the schedule can't be edited.";
     this._show(this._message, message);
@@ -266,7 +268,8 @@ class BluelinkScheduleCard extends HTMLElement {
     this._progress.className = `note ${status === "failed" ? "failed" : "busy"}`;
 
     this._grid.hidden = !any;
-    this._legend.hidden = !any || !celsius;
+    this._legend.hidden = !any || !unit;
+    this._unit.textContent = unit ?? "";
     const now = this._now();
     const edited = sensor?.attributes.edited_days || [];
     this._rows.forEach(({ name, cells }, day) => {
@@ -277,9 +280,9 @@ class BluelinkScheduleCard extends HTMLElement {
         const current = !!now && now[0] === day && now[1] === period;
         const time = value ? this._formatTime(value.time) : "–";
         cell.time.textContent = time;
-        cell.temps.hidden = !value || value.heat_c === null;
-        cell.heat.textContent = value?.heat_c ?? "";
-        cell.cool.textContent = value?.cool_c ?? "";
+        cell.temps.hidden = !value || value.heat === null;
+        cell.heat.textContent = value?.heat ?? "";
+        cell.cool.textContent = value?.cool ?? "";
         cell.button.disabled = !this._editable;
         cell.button.classList.toggle(
           "selected",
@@ -290,7 +293,7 @@ class BluelinkScheduleCard extends HTMLElement {
         cell.button.setAttribute(
           "aria-label",
           `${DAYS[day][2]} ${period}, ${time}` +
-            (cell.temps.hidden ? "" : `, heat ${value.heat_c}, cool ${value.cool_c}`) +
+            (cell.temps.hidden ? "" : `, heat ${value.heat}, cool ${value.cool}`) +
             (current ? ", current period" : "")
         );
       });
@@ -307,20 +310,18 @@ class BluelinkScheduleCard extends HTMLElement {
 
   _open(day, period) {
     const value = this._program(day)[period];
-    const climate = this._hass.states[this._climateId].attributes;
-    const limits =
-      this._hass.config?.unit_system?.temperature === "°C"
-        ? { min: climate.min_temp, max: climate.max_temp }
-        : {};
-    const number = (v) => make("input", { type: "number", step: 0.5, required: true, value: v, ...limits });
+    // Both are for the thermostat's own unit, unlike the climate entity's limits.
+    const unit = this._sensor.attributes.temperature_unit;
+    const step = this._hass.states[this._climateId].attributes.target_temp_step;
+    const number = (v) => make("input", { type: "number", step, required: true, value: v });
     const edit = (this._edit = {
       day,
       period,
       days: new Set([day]),
       before: this._snapshot(),
       time: make("input", { type: "time", step: 600, required: true, value: value.time }),
-      heat: number(value.heat_c),
-      cool: number(value.cool_c),
+      heat: number(value.heat),
+      cool: number(value.cool),
       error: make("p", { className: "error", hidden: true }),
       save: make("button", { type: "submit", className: "save", textContent: "Save" }),
     });
@@ -355,8 +356,8 @@ class BluelinkScheduleCard extends HTMLElement {
         "div",
         { className: "fields" },
         make("label", {}, "Starts at", edit.time),
-        make("label", {}, "Heat (°C)", edit.heat),
-        make("label", {}, "Cool (°C)", edit.cool)
+        make("label", {}, `Heat (${unit})`, edit.heat),
+        make("label", {}, `Cool (${unit})`, edit.cool)
       ),
       make("p", { className: "legend", textContent: "Use these values on:" }),
       make("div", { className: "chips" }, ...edit.chips),
@@ -391,8 +392,8 @@ class BluelinkScheduleCard extends HTMLElement {
       const was = edit.before[day][edit.period];
       return (
         was.time !== edit.time.value.slice(0, 5) ||
-        was.heat_c !== Number(edit.heat.value) ||
-        was.cool_c !== Number(edit.cool.value)
+        was.heat !== Number(edit.heat.value) ||
+        was.cool !== Number(edit.cool.value)
       );
     });
     edit.save.disabled = edit.saving || !filled || !differs;
@@ -422,8 +423,8 @@ class BluelinkScheduleCard extends HTMLElement {
           days: days.map((day) => DAYS[day][0]),
           period: edit.period,
           start_time: edit.time.value,
-          heat_c: Number(edit.heat.value),
-          cool_c: Number(edit.cool.value),
+          heat: Number(edit.heat.value),
+          cool: Number(edit.cool.value),
           based_on: Object.fromEntries(days.map((day) => [`program_${day + 1}`, edit.before[day]])),
         },
         { entity_id: this._climateId },

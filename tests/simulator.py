@@ -18,6 +18,26 @@ PATH = "/api/v1/braeburn"
 UUID = "sim-1"
 PASSWORD = "secret"
 
+# Thermostats with serial numbers like the first store Celsius setpoints in half
+# degrees. Others use whole degrees.
+HALF_DEGREE_SERIAL = "BL04SIM1"
+WHOLE_DEGREE_SERIAL = "BL01SIM1"
+
+# What changes with the unit. The schedule is the factory one, as in the app's code
+# and the user manual: 70, 62, 70, 62 for heat and 78, 85, 78, 82 for cool.
+FAHRENHEIT_STATE = {
+    "User_Setting_04": "70", "User_Setting_05": "78",
+    "Installer_Setting_07": "3", "Installer_Setting_09": "1",
+    "Installer_Setting_11": "9045", "Installer_Setting_13": "9045",
+    **{f"PGM_0{n}": "06007000800620180070022006200600780080085018007802200820"
+       for n in range(1, 8)},
+}
+WHOLE_CELSIUS_STATE = {
+    "User_Setting_04": "21", "User_Setting_05": "25",
+    **{f"PGM_0{n}": "07002000800200180020022001500700250080023018002502200280"
+       for n in range(1, 8)},
+}
+
 
 class Simulator:
     def __init__(self, port=0, scale=1.0, host="127.0.0.1"):
@@ -25,13 +45,15 @@ class Simulator:
         self.lock = threading.Lock()
         self.token = "token-1"
         self.password = PASSWORD
+        self.serial = HALF_DEGREE_SERIAL
         self.online = True
         self.fail_status = None  # HTTP status for every request, if set
         self.state = {
-            "Status_01": "6800", "Status_04": "0", "Status_05": "0", "Status_06": "00:00",
+            "Status_01": "6800", "Status_03": "200", "Status_04": "0", "Status_05": "0", "Status_06": "00:00",
             "User_Setting_02": "1", "User_Setting_03": "0",
             "User_Setting_04": "42", "User_Setting_05": "50",
-            "Installer_Setting_07": "2", "Installer_Setting_11": "3207",
+            "Installer_Setting_07": "2", "Installer_Setting_09": "0",
+            "Installer_Setting_11": "3207", "Installer_Setting_13": "3207",
             "WiFiSSID": "private-wifi", "timezone": "US/Eastern", "state_version": 7, "Status_14": "2",
             "mcu_update_attempt": 0, "mcu_update_last_version": "7.1", "custom_broker": None,
             **{f"PGM_0{n}": "07004000800400180040022003000700500080046018005002200560"
@@ -76,16 +98,20 @@ class Simulator:
     def flags(self):
         """Status_07: what is running, from the mode, fan and temperatures."""
         mode = self.state.get("User_Setting_02")
-        room = (int(self.state.get("Status_01", 6800)) / 100 - 32) / 1.8
-        heat = mode == "1" and room < int(self.state.get("User_Setting_04", 0)) / 2
-        cool = mode == "2" and room > int(self.state.get("User_Setting_05", 99)) / 2
+        room = int(self.state.get("Status_01", 6800)) / 100
+        per_degree = 1
+        if self.state.get("Installer_Setting_09") == "0":
+            room = (room - 32) / 1.8
+            per_degree = 2 if self.serial == HALF_DEGREE_SERIAL else 1
+        heat = mode == "1" and room < int(self.state.get("User_Setting_04", 0)) / per_degree
+        cool = mode == "2" and room > int(self.state.get("User_Setting_05", 99)) / per_degree
         fan = heat or cool or self.state.get("User_Setting_03") == "1"
         return f"{cool:d}0{heat:d}0{fan:d}0000"
 
     def device(self):
         with self.lock:
             return {
-                "uuid": UUID, "name": "Hallway", "serial_number": "SIM1",
+                "uuid": UUID, "name": "Hallway", "serial_number": self.serial,
                 "firmware_version": "7.1", "is_online": self.online,
                 "last_seen": f"2026-12-26T00:00:{self.last_seen:02}Z",
                 "owners": ["private-owner"], "latitude": 12.34567, "longitude": None,

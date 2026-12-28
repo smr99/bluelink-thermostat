@@ -54,17 +54,49 @@ def fahrenheitcents_to_celsius(fc):
     c = (f - 32) * 5.0/9.0
     return c
 
-def half_degrees_c_to_celsius(value):
-    # User_Setting_04 (the setpoint) is confirmed via diffing to be the
-    # setpoint in half-degree Celsius units: 21C -> 42, 22C -> 44, 24C -> 48.
-    return float(value) / 2.0
+CELSIUS = "°C"
+FAHRENHEIT = "°F"
 
-def celsius_to_half_degrees(value):
-    # Inverse of half_degrees_c_to_celsius, for writing User_Setting_04.
-    # Every confirmed setpoint change so far has been a whole number of
-    # degrees Celsius; half-degree (.5) values are accepted here (rounded
-    # to the nearest half-degree step) but haven't been tested live.
-    return round(float(value) * 2)
+# Serial numbers starting with these are thermostats that store Celsius
+# setpoints in half degrees. Others only have whole degrees. This list, and the
+# rest of what is described here as the app's, is from the code of BlueLink's
+# web app, https://webapp.bluelinksmartconnect.com/webapp/.
+HALF_DEGREE_SERIALS = ("BL04", "BL05", "BL06")
+
+# (highest, lowest) setpoints that the app assumes if they aren't reported.
+DEFAULT_LIMITS = {CELSIUS: (32, 7), FAHRENHEIT: (90, 45)}
+
+
+class TemperatureScale(NamedTuple):
+    """How a thermostat stores its setpoints."""
+
+    unit: str  # CELSIUS or FAHRENHEIT
+    per_degree: int  # 2 if stored in half degrees, otherwise 1
+
+    @property
+    def step(self) -> float:
+        """The smallest change to a setpoint, in degrees."""
+        return 1 / self.per_degree
+
+    def decode(self, value) -> float:
+        """Convert a stored setpoint to degrees."""
+        return int(value) / self.per_degree
+
+    def encode(self, degrees: float) -> str:
+        """Convert degrees to a stored setpoint, padded as the app does."""
+        return f"{round(degrees * self.per_degree):02}"
+
+
+def decode_limits(value):
+    """Split a pair of limits, highest first, or return None if not understood.
+
+    Seen live: "3207" for 32 and 7. The app also allows for the numbers not
+    being padded to two digits.
+    """
+    if not re.fullmatch(r"[0-9]{2,4}", value):
+        return None
+    split = 2 if len(value) == 4 or (len(value) == 3 and value[0] < "7") else 1
+    return int(value[:split]), int(value[split:])
 
 # User_Setting_03 (the fan mode) confirmed via live diffing + a captured
 # setstateattr request: 0 -> Auto, 1 -> On, 3 -> Circulate. (2 is unused/
@@ -86,6 +118,11 @@ SYSTEM_MODE_TO_VALUE = {name: int(value) for value, name in SYSTEM_MODE_BY_VALUE
 
 def system_mode_from_user_setting_02(value):
     return SYSTEM_MODE_BY_VALUE.get(str(value), str(value))
+
+def humidity_from_status_03(value):
+    """Percent, or None without a humidity sensor, which the app knows by "200"."""
+    percent = int(value)
+    return percent if 0 <= percent <= 100 else None
 
 def hold_active_from_status_04(value):
     # Status_04 (Permanent Hold) confirmed via an isolated before/after
@@ -212,32 +249,36 @@ class Device(JsonWrapper):
         state = dict(self._data.get('state_data', {}))
         state['is_online'] = self._data.get('is_online')
         state['device_last_seen'] = self._data.get('last_seen')
-        return ThermostatStatus(state)
+        return ThermostatStatus(state, self.serial_number)
 
 SCHEDULE_PERIODS = ("morning", "day", "evening", "night")
 
 
 class SchedulePeriod(NamedTuple):
     time: str  # "HH:MM", by the thermostat's own clock
-    heat_c: float
-    cool_c: float
+    heat: float | None  # In the thermostat's own unit. None if that is unknown.
+    cool: float | None
+    # The fan setting's digit when heating, then when cooling. Only kept so that
+    # edits don't change it.
+    fans: str = "00"
 
 
 class DaySchedule:
     """Decodes a single PGM_0X schedule string.
 
-    Each PGM_0X is 56 digits: eight 7-digit groups, each HHMM followed by a
-    temperature in Celsius x 20 ("0700400" is 07:00, 20.0C). The first four
-    groups are the morning, day, evening and night heat settings, and the last
-    four are the cool settings, repeating the same times.
+    Each PGM_0X is 56 digits: eight 7-digit groups, each HHMM, then a two-digit
+    setpoint, then a fan setting as in User_Setting_03 (or 2, which the app calls
+    PROG). "0700400" is 07:00, 20.0C if stored in half degrees, fan on auto. The
+    first four groups are the morning, day, evening and night heat settings, and
+    the last four are the cool settings, repeating the same times.
 
-    Confirmed against every string captured so far, and against the setpoints
-    the thermostat used while following the schedule in the day (cool), evening
-    and night periods. Only seen on a thermostat set to Celsius.
+    This is how the app reads and writes them. Its factory schedule in
+    Fahrenheit starts "0600700", and the user manual gives that as 6:00, 70F.
     """
 
-    def __init__(self, raw: str):
+    def __init__(self, raw: str, scale: TemperatureScale | None):
         self._raw = raw or ""
+        self._scale = scale
 
     @property
     def raw(self):
@@ -248,42 +289,54 @@ class DaySchedule:
         """The day's periods by name, or {} if the string isn't understood."""
         if not re.fullmatch(r"[0-9]{56}", self._raw):
             return {}
-        groups = [(self._raw[i:i + 4], int(self._raw[i + 4:i + 7]) / 20.0)
+        groups = [(self._raw[i:i + 4], self._raw[i + 4:i + 6], self._raw[i + 6])
                   for i in range(0, 56, 7)]
         periods = {}
-        for name, (time, heat), (cool_time, cool) in zip(SCHEDULE_PERIODS, groups[:4], groups[4:]):
+        for name, (time, heat, heat_fan), (cool_time, cool, cool_fan) in zip(
+                SCHEDULE_PERIODS, groups[:4], groups[4:]):
             if time != cool_time or time[:2] > "23" or time[2:] > "59":
                 return {}
-            periods[name] = SchedulePeriod(f"{time[:2]}:{time[2:]}", heat, cool)
+            periods[name] = SchedulePeriod(
+                f"{time[:2]}:{time[2:]}",
+                self._scale.decode(heat) if self._scale else None,
+                self._scale.decode(cool) if self._scale else None,
+                heat_fan + cool_fan,
+            )
         return periods
 
     @classmethod
-    def from_periods(cls, periods: dict[str, SchedulePeriod]) -> "DaySchedule":
+    def from_periods(
+        cls, periods: dict[str, SchedulePeriod], scale: TemperatureScale
+    ) -> "DaySchedule":
         """Encode a day. Raises ValueError if the result wouldn't decode back
         to the same periods."""
         if set(periods) != set(SCHEDULE_PERIODS):
             raise ValueError(f"A day needs exactly these periods: {SCHEDULE_PERIODS}")
         ordered = [periods[name] for name in SCHEDULE_PERIODS]
-        day = cls("".join(
-            f"{period.time.replace(':', '')}{round(celsius * 20):03}"
-            for temperatures in ([p.heat_c for p in ordered], [p.cool_c for p in ordered])
-            for period, celsius in zip(ordered, temperatures)
-        ))
+        times = [period.time.replace(':', '') for period in ordered]
+        heat = [scale.encode(period.heat) + period.fans[0] for period in ordered]
+        cool = [scale.encode(period.cool) + period.fans[1] for period in ordered]
+        day = cls("".join(map(str.__add__, times * 2, heat + cool)), scale)
         if day.periods != periods:
             raise ValueError(f"Can't encode schedule: {periods}")
         return day
 
 
 class ThermostatStatus(JsonWrapper):
-    def __init__(self, status_info):
+    def __init__(self, status_info, serial_number=None):
+        """How Celsius setpoints are stored depends on the serial number, so
+        without one they are unknown."""
+        self._serial_number = serial_number
         super().__init__(status_info, {
             'online': ('is_online', str, 'False'),
+            # Always reported in Fahrenheit, whatever the thermostat shows.
             'temperature_c': ('Status_01', fahrenheitcents_to_celsius, 0.0),
-            # setpoint_c is overridden below as a mode-aware @property;
-            # this entry only exists so 'setpoint_c' still shows up in
-            # field_names -- its json_key/converter here are never
-            # actually invoked.
-            'setpoint_c': ('User_Setting_04', half_degrees_c_to_celsius, 0.0),
+            'temperature_f': ('Status_01', lambda value: float(value) / 100, 32.0),
+            'humidity': ('Status_03', humidity_from_status_03, None),
+            # These are overridden below as @properties. They are only here
+            # so that they show up in field_names.
+            'unit': ('Installer_Setting_09', None, None),
+            'setpoint': ('User_Setting_04', None, None),
             'fan_mode': ('User_Setting_03', fan_mode_from_user_setting_03, 'auto'),
             'system_mode': ('User_Setting_02', system_mode_from_user_setting_02, 'unknown'),
             'hold_active': ('Status_04', hold_active_from_status_04, False),
@@ -313,12 +366,14 @@ class ThermostatStatus(JsonWrapper):
         # Defaults to the heat setpoint when mode is off/unknown.
         return 'User_Setting_05' if mode == 'cool' else 'User_Setting_04'
 
-    def setpoint_for_mode(self, mode, default=0.0):
-        """Return the stored setpoint for a system mode, in Celsius."""
-        return self._safe_get_key(self.setpoint_key(mode), half_degrees_c_to_celsius, default)
+    def setpoint_for_mode(self, mode):
+        """Return the stored setpoint for a system mode, in the thermostat's
+        own unit, or None if unknown."""
+        scale = self.scale
+        return self._safe_get_key(self.setpoint_key(mode), scale.decode, None) if scale else None
 
     @property
-    def setpoint_c(self):
+    def setpoint(self):
         return self.setpoint_for_mode(self.system_mode)
 
     @property
@@ -345,27 +400,46 @@ class ThermostatStatus(JsonWrapper):
         return 'fan' if fan else 'idle'
 
     @property
-    def is_celsius(self):
-        """True/False for the thermostat's display unit, None if unknown.
+    def unit(self):
+        """The thermostat's own unit, CELSIUS or FAHRENHEIT, or None if unknown.
 
-        Installer_Setting_07 is 2 for Celsius and 3 for Fahrenheit
-        (ohnx/homebridge-bluelink-smart-connect; 2 also seen live). Setpoints
-        are in the display unit, and only the Celsius scaling is confirmed.
+        The app reads it from here. Installer_Setting_07 is something else: the
+        smallest gap between the heat and cool setpoints in auto mode. It only
+        looks like the unit because it is usually 2 in Celsius and 3 in
+        Fahrenheit.
         """
-        return {'2': True, '3': False}.get(str(self._data.get('Installer_Setting_07')))
+        return {'0': CELSIUS, '1': FAHRENHEIT}.get(str(self._data.get('Installer_Setting_09')))
 
     @property
-    def setpoint_limits_c(self):
-        """(min, max) allowed setpoint in Celsius, or None if unknown.
+    def scale(self) -> TemperatureScale | None:
+        """How setpoints are stored, or None if unknown."""
+        if self.unit == FAHRENHEIT:
+            return TemperatureScale(FAHRENHEIT, 1)
+        if self.unit == CELSIUS and self._serial_number:
+            half_degrees = self._serial_number.startswith(HALF_DEGREE_SERIALS)
+            return TemperatureScale(CELSIUS, 2 if half_degrees else 1)
+        return None
 
-        Installer_Setting_11 "3207" reads as max 32, min 7. This is an
-        inference: 33C was never accepted live.
+    def setpoint_limits(self, mode):
+        """(min, max) allowed setpoint for a system mode, in the thermostat's own
+        unit, or None if unknown. If the mode is neither heat nor cool, the range
+        covers both.
+
+        As the app reads them, Installer_Setting_11 is the highest heat and lowest
+        cool setpoint, and 13 is the highest cool and lowest heat setpoint. They
+        are in whole degrees even if setpoints are in half degrees.
         """
-        value = str(self._data.get('Installer_Setting_11', ''))
-        if not self.is_celsius or len(value) != 4 or not value.isdigit():
+        if self.unit is None:
             return None
-        high, low = float(value[:2]), float(value[2:])
-        return (low, high) if low < high else None
+        first = decode_limits(str(self._data.get('Installer_Setting_11') or ''))
+        second = self._data.get('Installer_Setting_13')
+        second = decode_limits(str(second)) if second else DEFAULT_LIMITS[self.unit]
+        if first is None or second is None:
+            return None
+        (heat_high, cool_low), (cool_high, heat_low) = first, second
+        low, high = {'heat': (heat_low, heat_high), 'cool': (cool_low, cool_high)}.get(
+            mode, (min(heat_low, cool_low), max(heat_high, cool_high)))
+        return (float(low), float(high)) if low < high else None
 
     @property
     def schedule_period(self):
@@ -386,7 +460,7 @@ class ThermostatStatus(JsonWrapper):
         bitmask (which slots an edit targeted), not a schedule, so it's
         excluded here.
         """
-        return {i: DaySchedule(self._data.get(f"PGM_0{i}", "")) for i in range(1, 8)}
+        return {i: DaySchedule(self._data.get(f"PGM_0{i}", ""), self.scale) for i in range(1, 8)}
 
 class BluelinkClient:
     def __init__(self, username, password, session: requests.Session = None, timeout: int = DEFAULT_TIMEOUT,
@@ -488,7 +562,7 @@ class BluelinkClient:
         resp = self._authed_request("get", url)
         if resp:
             try:
-                return self._status_from_response(resp.json())
+                return self._status_from_response(resp.json(), device)
             except (ValueError, AttributeError) as e:
                 return self._fail(
                     BluelinkError(f"Failed to decode device status for {device}: {e}"))
@@ -531,36 +605,36 @@ class BluelinkClient:
             )
         return self._set_device_attribute(device, "User_Setting_02", SYSTEM_MODE_TO_VALUE[mode])
 
-    def set_setpoint(self, device, celsius: float, mode: str = None):
-        """Set the setpoint, in Celsius.
+    def set_setpoint(self, device, degrees: float, mode: str = None,
+                     scale: TemperatureScale = None):
+        """Set the setpoint, in the thermostat's own unit.
 
         Confirmed live via several captured setstateattr requests +
-        readback that this writes User_Setting_04 as whole degrees C x 2
-        (e.g. 21C -> 42, 22C -> 44, 24C -> 48). Confirmed independently
-        (ohnx/homebridge-bluelink-smart-connect) that User_Setting_04/05
-        are mode-specific -- only the one matching the current
-        system_mode is actually live. Pass mode if it's
-        already known. Otherwise this method fetches the current status
-        first to determine which field to write, and writes nothing if
-        that fetch fails or the thermostat is set to Fahrenheit (whose
-        setpoint scaling is unconfirmed).
+        readback on a thermostat that stores half degrees Celsius (e.g.
+        21C -> 42, 22C -> 44, 24C -> 48). User_Setting_04 is the heat
+        setpoint and User_Setting_05 the cool one, and only the one
+        matching the current system_mode is actually live. Pass the mode
+        and scale if they're already known. Otherwise this method fetches
+        the current status first, and writes nothing if that fails or
+        doesn't say how the thermostat stores setpoints.
 
         Setting this also appeared to engage Status_05 ("Override") as a
         side effect when done outside the dedicated Hold menu -- that's
         the real app's behavior, not something this method does
         explicitly.
         """
-        if mode is None:
+        if mode is None or scale is None:
             status = self.get_device_status(device)
             if status is None:
-                logger.warning("Setpoint not sent: couldn't read the system mode of %s", device)
+                logger.warning("Setpoint not sent: couldn't read the settings of %s", device)
                 return None
-            if status.is_celsius is False:
+            mode = mode or status.system_mode
+            scale = scale or status.scale
+            if scale is None:
                 return self._fail(BluelinkUnsupportedError(
-                    f"Setpoint not sent: {device} is set to Fahrenheit"))
-            mode = status.system_mode
+                    f"Setpoint not sent: the temperature unit of {device} is unknown"))
         key = ThermostatStatus.setpoint_key(mode)
-        return self._set_device_attribute(device, key, celsius_to_half_degrees(celsius))
+        return self._set_device_attribute(device, key, scale.encode(degrees))
 
     def set_hold(self, device, active: bool):
         """Engage or release Permanent Hold.
@@ -615,7 +689,7 @@ class BluelinkClient:
         Caveat confirmed live: the write response's own body can echo a
         field in a different/inconsistent encoding than a real GET poll
         -- e.g. a raw, non-doubled setpoint value (22 instead of the
-        expected 44) that decodes to the wrong Celsius value if trusted
+        expected 44) that decodes to the wrong temperature if trusted
         at face value. Callers should treat a non-None return as "the
         request was accepted", not as a reliable status snapshot --
         only get_device_status() should be trusted for actual field
@@ -627,14 +701,14 @@ class BluelinkClient:
             json=attributes)
         if resp:
             try:
-                return self._status_from_response(resp.json())
+                return self._status_from_response(resp.json(), device)
             except (ValueError, AttributeError) as e:
                 return self._fail(BluelinkError(
                     f"Failed to decode response for setting {attributes} on {device}: {e}"))
         else:
             return None
 
-    def _status_from_response(self, data: dict) -> ThermostatStatus:
+    def _status_from_response(self, data: dict, device) -> ThermostatStatus:
         # Confirmed live: state_data never actually contains an 'online'
         # key; the real indicator is 'is_online' at the top level of the
         # response, so it has to be carried in explicitly here.
@@ -642,7 +716,7 @@ class BluelinkClient:
         state['is_online'] = data.get('is_online')
         # Likewise top-level: when the thermostat last checked in.
         state['device_last_seen'] = data.get('last_seen')
-        return ThermostatStatus(state)
+        return ThermostatStatus(state, device.serial_number)
 
     def _fail(self, error: BluelinkError):
         """Raise error, or log it and return None, depending on raise_errors."""

@@ -7,6 +7,8 @@ import pytest
 from homeassistant.components.calendar import DATA_COMPONENT
 from homeassistant.util import dt as dt_util
 
+from tests.simulator import FAHRENHEIT_STATE
+
 CALENDAR = "calendar.hallway_schedule"
 # As the real thermostat has it: weekends have a later, cooler night.
 WEEKEND = "07004000800400180040022103200700500080046018005002210560"
@@ -79,7 +81,8 @@ async def test_state(hass, calendar):
 @pytest.mark.parametrize("change, summary, description", [
     ({"User_Setting_02": "2"}, "Day: cool 23 °C", "Heat 20 °C, cool 23 °C"),
     ({"User_Setting_02": "0"}, "Day", "Heat 20 °C, cool 23 °C"),
-    ({"Installer_Setting_07": "3"}, "Day", None),
+    ({"Installer_Setting_09": ""}, "Day", None),
+    (FAHRENHEIT_STATE, "Day: heat 62 °F", "Heat 62 °F, cool 85 °F"),
 ])
 async def test_setpoints_shown(hass, entry, sim, calendar, change, summary, description):
     sim.state.update(change)

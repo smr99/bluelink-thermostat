@@ -1,22 +1,33 @@
 import pytest
 
 from custom_components.bluelink_thermostat.BluelinkClient import (
+    CELSIUS,
     DaySchedule,
     Device,
+    FAHRENHEIT,
     FAN_MODE_TO_VALUE,
     JsonWrapper,
     SYSTEM_MODE_TO_VALUE,
+    TemperatureScale,
     ThermostatStatus,
-    celsius_to_half_degrees,
+    decode_limits,
     diff_raw_status,
     fahrenheitcents_to_celsius,
     fan_mode_from_user_setting_03,
-    half_degrees_c_to_celsius,
     hold_active_from_status_04,
     override_active_from_status_05,
     system_mode_from_user_setting_02,
     to_datetime,
 )
+
+HALF_C = TemperatureScale(CELSIUS, 2)
+WHOLE_C = TemperatureScale(CELSIUS, 1)
+WHOLE_F = TemperatureScale(FAHRENHEIT, 1)
+
+
+def half_c_status(data):
+    """The status of a thermostat that stores half degrees Celsius."""
+    return ThermostatStatus({"Installer_Setting_09": "0", **data}, "BL04000001")
 
 
 # ---------------------------------------------------------------------------
@@ -29,18 +40,18 @@ def test_fahrenheitcents_to_celsius():
     assert fahrenheitcents_to_celsius(3200) == 0.0  # 32F == 0C
 
 
-def test_half_degrees_c_to_celsius():
+@pytest.mark.parametrize("scale, stored, degrees", [
     # Confirmed via live diffing: User_Setting_04 42/44/48 -> 21/22/24C.
-    assert half_degrees_c_to_celsius("42") == 21.0
-    assert half_degrees_c_to_celsius("44") == 22.0
-    assert half_degrees_c_to_celsius("48") == 24.0
+    (HALF_C, "42", 21), (HALF_C, "44", 22), (HALF_C, "48", 24), (HALF_C, "41", 20.5),
+    (WHOLE_C, "21", 21), (WHOLE_C, "07", 7), (WHOLE_F, "70", 70),
+])
+def test_temperature_scale(scale, stored, degrees):
+    assert scale.decode(stored) == degrees
+    assert scale.encode(degrees) == stored
 
 
-def test_celsius_to_half_degrees_is_the_inverse():
-    assert celsius_to_half_degrees(21) == 42
-    assert celsius_to_half_degrees(22) == 44
-    assert celsius_to_half_degrees(24) == 48
-    assert celsius_to_half_degrees(20.5) == 41
+def test_temperature_scale_steps():
+    assert [scale.step for scale in (HALF_C, WHOLE_C, WHOLE_F)] == [0.5, 1, 1]
 
 
 def test_fan_mode_from_user_setting_03():
@@ -225,7 +236,7 @@ def test_device_status_defaults_when_no_state_data():
     status = device.status
     assert status.online == "False"
     assert status.temperature_c == 0.0
-    assert status.setpoint_c == 0.0
+    assert status.setpoint is None
     assert status.fan_mode == "auto"
     assert status.system_mode == "unknown"
     assert status.hold_active is False
@@ -241,7 +252,7 @@ def test_thermostat_status_defaults_on_empty_input():
     status = ThermostatStatus({})
     assert status.online == "False"
     assert status.temperature_c == 0.0
-    assert status.setpoint_c == 0.0
+    assert status.setpoint is None
     assert status.fan_mode == "auto"
     assert status.system_mode == "unknown"
     assert status.hold_active is False
@@ -250,29 +261,28 @@ def test_thermostat_status_defaults_on_empty_input():
 
 
 def test_thermostat_status_reads_setpoint_from_user_setting_04():
-    status = ThermostatStatus({"User_Setting_04": "44"})
-    assert status.setpoint_c == 22.0
+    assert half_c_status({"User_Setting_04": "44"}).setpoint == 22.0
 
 
 def test_thermostat_status_setpoint_is_mode_aware():
     # Confirmed independently (ohnx/homebridge-bluelink-smart-connect):
     # User_Setting_04 is the heat setpoint, User_Setting_05 is the cool
     # setpoint; only the one matching system_mode is live.
-    heat = ThermostatStatus({
+    heat = half_c_status({
         "User_Setting_02": "1", "User_Setting_04": "44", "User_Setting_05": "50",
     })
-    assert heat.setpoint_c == 22.0
+    assert heat.setpoint == 22.0
 
-    cool = ThermostatStatus({
+    cool = half_c_status({
         "User_Setting_02": "2", "User_Setting_04": "44", "User_Setting_05": "50",
     })
-    assert cool.setpoint_c == 25.0
+    assert cool.setpoint == 25.0
 
     # off/unknown mode defaults to the heat setpoint
-    off = ThermostatStatus({
+    off = half_c_status({
         "User_Setting_02": "0", "User_Setting_04": "44", "User_Setting_05": "50",
     })
-    assert off.setpoint_c == 22.0
+    assert off.setpoint == 22.0
 
 
 def test_thermostat_status_reads_fan_mode_from_user_setting_03():
@@ -356,6 +366,7 @@ def test_thermostat_status_defaults_for_additional_fields_when_missing():
 def test_thermostat_status_reads_temperature_from_status_01():
     status = ThermostatStatus({"Status_01": "7300"})
     assert round(status.temperature_c, 2) == 22.78
+    assert status.temperature_f == 73
 
 
 # ---------------------------------------------------------------------------
@@ -409,31 +420,31 @@ NIGHT_EDITED_PGM = "07004000800400180040022103200700500080046018005002210560"
 
 
 def test_day_schedule_decodes_every_period():
-    assert DaySchedule(PRISTINE_PGM).periods == {
-        "morning": ("07:00", 20.0, 25.0),
-        "day": ("08:00", 20.0, 23.0),
-        "evening": ("18:00", 20.0, 25.0),
-        "night": ("22:00", 17.0, 28.0),
+    assert DaySchedule(PRISTINE_PGM, HALF_C).periods == {
+        "morning": ("07:00", 20.0, 25.0, "00"),
+        "day": ("08:00", 20.0, 23.0, "00"),
+        "evening": ("18:00", 20.0, 25.0, "00"),
+        "night": ("22:00", 17.0, 28.0, "00"),
     }
 
 
 @pytest.mark.parametrize("raw, name, expected", [
-    (MORN_EDITED_PGM, "morning", ("07:20", 20.5, 25.5)),
-    (EVENING_EDITED_PGM, "evening", ("18:10", 20.5, 25.5)),
-    (NIGHT_EDITED_PGM, "night", ("22:10", 16.0, 28.0)),
+    (MORN_EDITED_PGM, "morning", ("07:20", 20.5, 25.5, "00")),
+    (EVENING_EDITED_PGM, "evening", ("18:10", 20.5, 25.5, "00")),
+    (NIGHT_EDITED_PGM, "night", ("22:10", 16.0, 28.0, "00")),
 ])
 def test_day_schedule_edits_change_only_their_period(raw, name, expected):
-    periods = DaySchedule(raw).periods
+    periods = DaySchedule(raw, HALF_C).periods
     assert periods[name] == expected
     assert {k: v for k, v in periods.items() if k != name} == {
-        k: v for k, v in DaySchedule(PRISTINE_PGM).periods.items() if k != name}
+        k: v for k, v in DaySchedule(PRISTINE_PGM, HALF_C).periods.items() if k != name}
 
 
 def test_day_schedule_day_period_after_ten():
     # The next group's leading digit isn't always 0.
     raw = PRISTINE_PGM.replace("0800", "1030")
-    assert DaySchedule(raw).periods["morning"] == ("07:00", 20.0, 25.0)
-    assert DaySchedule(raw).periods["day"].time == "10:30"
+    assert DaySchedule(raw, HALF_C).periods["morning"] == ("07:00", 20.0, 25.0, "00")
+    assert DaySchedule(raw, HALF_C).periods["day"].time == "10:30"
 
 
 @pytest.mark.parametrize("raw", [
@@ -442,8 +453,8 @@ def test_day_schedule_day_period_after_ten():
     "0710" + PRISTINE_PGM[4:],  # Heat and cool times differ
 ])
 def test_day_schedule_not_understood(raw):
-    assert DaySchedule(raw).periods == {}
-    assert DaySchedule(raw).raw == (raw or "")
+    assert DaySchedule(raw, HALF_C).periods == {}
+    assert DaySchedule(raw, HALF_C).raw == (raw or "")
 
 
 @pytest.mark.parametrize("value, period", [
@@ -477,25 +488,69 @@ def test_thermostat_status_schedules_excludes_pgm_08():
 # unit and setpoint limits
 # ---------------------------------------------------------------------------
 
-def test_unit_and_limits():
-    status = ThermostatStatus({"Installer_Setting_07": "2", "Installer_Setting_11": "3207"})
-    assert status.is_celsius is True
-    assert status.setpoint_limits_c == (7.0, 32.0)
+@pytest.mark.parametrize("setting, serial, unit, scale", [
+    ("0", "BL04000001", CELSIUS, HALF_C),
+    ("0", "BL05000001", CELSIUS, HALF_C),
+    ("0", "BL06000001", CELSIUS, HALF_C),
+    ("0", "BL03000001", CELSIUS, WHOLE_C),
+    ("0", "", CELSIUS, None),  # Can't tell without a serial number
+    ("0", None, CELSIUS, None),
+    ("1", "BL04000001", FAHRENHEIT, WHOLE_F),
+    ("1", None, FAHRENHEIT, WHOLE_F),
+    ("2", "BL04000001", None, None),
+    (None, "BL04000001", None, None),
+])
+def test_unit_and_scale(setting, serial, unit, scale):
+    status = ThermostatStatus({"Installer_Setting_09": setting, "User_Setting_04": "44"}, serial)
+    assert status.unit == unit
+    assert status.scale == scale
+    assert status.setpoint == (scale.decode("44") if scale else None)
+
+
+@pytest.mark.parametrize("dead_band", ["1", "2", "3", "4", "5"])
+def test_dead_band_is_not_the_unit(dead_band):
+    data = {"Installer_Setting_07": dead_band}
+    assert ThermostatStatus(data | {"Installer_Setting_09": "0"}).unit == CELSIUS
+    assert ThermostatStatus(data | {"Installer_Setting_09": "1"}).unit == FAHRENHEIT
+    assert ThermostatStatus(data).unit is None
+
+
+@pytest.mark.parametrize("value, limits", [
+    ("3207", (32, 7)), ("9045", (90, 45)), ("327", (32, 7)), ("710", (7, 10)), ("97", (9, 7)),
+    ("", None), ("7", None), ("bad!", None), ("32070", None),
+])
+def test_decode_limits(value, limits):
+    assert decode_limits(value) == limits
+
+
+@pytest.mark.parametrize("unit, first, second, heat, cool, either", [
+    ("0", "3207", "3207", (7, 32), (7, 32), (7, 32)),
+    ("1", "9045", "9045", (45, 90), (45, 90), (45, 90)),
+    # Highest heat and lowest cool, then highest cool and lowest heat
+    ("1", "7268", "8850", (50, 72), (68, 88), (50, 88)),
+    ("1", "6570", "8850", (50, 65), (70, 88), (50, 88)),
+    # The app's defaults, if there is only the first
+    ("0", "2520", None, (7, 25), (20, 32), (7, 32)),
+    ("1", "7268", "", (45, 72), (68, 90), (45, 90)),
+])
+def test_limits(unit, first, second, heat, cool, either):
+    status = ThermostatStatus({
+        "Installer_Setting_09": unit, "Installer_Setting_11": first, "Installer_Setting_13": second})
+    assert status.setpoint_limits("heat") == heat
+    assert status.setpoint_limits("cool") == cool
+    assert status.setpoint_limits("off") == status.setpoint_limits(None) == either
 
 
 @pytest.mark.parametrize("data", [
     {},
-    {"Installer_Setting_07": "3", "Installer_Setting_11": "9045"},
-    {"Installer_Setting_07": "2", "Installer_Setting_11": "bad"},
-    {"Installer_Setting_07": "2", "Installer_Setting_11": "0732"},
+    {"Installer_Setting_11": "3207"},
+    {"Installer_Setting_09": "0"},
+    {"Installer_Setting_09": "0", "Installer_Setting_11": "bad"},
+    {"Installer_Setting_09": "0", "Installer_Setting_11": "3207", "Installer_Setting_13": "bad"},
+    {"Installer_Setting_09": "0", "Installer_Setting_11": "0732", "Installer_Setting_13": "0732"},
 ])
 def test_limits_unknown(data):
-    assert ThermostatStatus(data).setpoint_limits_c is None
-
-
-def test_fahrenheit_and_unknown_units():
-    assert ThermostatStatus({"Installer_Setting_07": "3"}).is_celsius is False
-    assert ThermostatStatus({}).is_celsius is None
+    assert ThermostatStatus(data).setpoint_limits("heat") is None
 
 
 # ---------------------------------------------------------------------------
@@ -510,21 +565,67 @@ def test_fahrenheit_and_unknown_units():
     "07004000800400180040022003000700500080046018005002200560",
 ])
 def test_schedule_survives_decoding_and_encoding(raw):
-    assert DaySchedule.from_periods(DaySchedule(raw).periods).raw == raw
+    assert DaySchedule.from_periods(DaySchedule(raw, HALF_C).periods, HALF_C).raw == raw
 
 
 @pytest.mark.parametrize("change", [
-    {"time": "7:00"}, {"time": "24:00"}, {"heat_c": 60.0}, {"heat_c": 20.01}, {"cool_c": -1.0},
+    {"time": "7:00"}, {"time": "24:00"}, {"heat": 60.0}, {"heat": 20.01}, {"cool": -1.0},
 ])
 def test_schedule_that_cannot_be_encoded(change):
-    periods = DaySchedule(PRISTINE_PGM).periods
+    periods = DaySchedule(PRISTINE_PGM, HALF_C).periods
     periods["morning"] = periods["morning"]._replace(**change)
     with pytest.raises(ValueError):
-        DaySchedule.from_periods(periods)
+        DaySchedule.from_periods(periods, HALF_C)
 
 
 def test_schedule_encoding_needs_every_period():
-    periods = DaySchedule(PRISTINE_PGM).periods
+    periods = DaySchedule(PRISTINE_PGM, HALF_C).periods
     del periods["night"]
     with pytest.raises(ValueError):
-        DaySchedule.from_periods(periods)
+        DaySchedule.from_periods(periods, HALF_C)
+
+
+# The factory schedule in Fahrenheit, from the app's code. The times and setpoints
+# are the ones in the 7205's user manual.
+FACTORY_F_PGM = "06007000800620180070022006200600780080085018007802200820"
+FANS_PGM = "07004010800403180040022003400700500080046118005032200562"
+
+
+def test_schedule_in_fahrenheit():
+    day = DaySchedule(FACTORY_F_PGM, WHOLE_F)
+    assert day.periods == {
+        "morning": ("06:00", 70, 78, "00"),
+        "day": ("08:00", 62, 85, "00"),
+        "evening": ("18:00", 70, 78, "00"),
+        "night": ("22:00", 62, 82, "00"),
+    }
+    assert DaySchedule.from_periods(day.periods, WHOLE_F).raw == FACTORY_F_PGM
+
+
+def test_schedule_in_whole_degrees_celsius():
+    raw = FACTORY_F_PGM.replace("0600700", "0600070")
+    assert DaySchedule(raw, WHOLE_C).periods["morning"].heat == 7
+    assert DaySchedule.from_periods(DaySchedule(raw, WHOLE_C).periods, WHOLE_C).raw == raw
+
+
+def test_schedule_fan_settings_do_not_affect_setpoints_and_are_kept():
+    periods = DaySchedule(FANS_PGM, HALF_C).periods
+    assert periods["morning"] == ("07:00", 20.0, 25.0, "10")
+    assert periods["day"] == ("08:00", 20.0, 23.0, "31")
+    assert [p.fans for p in periods.values()] == ["10", "31", "03", "02"]
+    periods["day"] = periods["day"]._replace(heat=19.0)
+    assert DaySchedule.from_periods(periods, HALF_C).raw == FANS_PGM.replace("0800403", "0800383")
+
+
+def test_schedule_without_a_known_unit_has_only_times():
+    periods = DaySchedule(PRISTINE_PGM, None).periods
+    assert periods["morning"] == ("07:00", None, None, "00")
+
+
+@pytest.mark.parametrize("raw, humidity", [
+    ({"Status_03": "45"}, 45), ({"Status_03": "0"}, 0), ({"Status_03": "100"}, 100),
+    ({"Status_03": "200"}, None),  # No sensor
+    ({"Status_03": "-1"}, None), ({"Status_03": ""}, None), ({}, None),
+])
+def test_humidity(raw, humidity):
+    assert ThermostatStatus(raw).humidity == humidity

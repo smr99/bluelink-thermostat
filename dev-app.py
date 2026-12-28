@@ -112,8 +112,9 @@ class ThreePaneApp(tk.Tk):
             .grid(row=row, column=column + 2, padx=5, pady=5, sticky="nsew")
 
     def create_setpoint_controls(self, parent, row, column):
-        """Entry + button to call BluelinkClient.set_setpoint (Celsius)."""
-        ttk.Label(parent, text="Setpoint (C):", font=("Segoe UI", 10, "bold")).grid(row=row, column=column, sticky="w", pady=5)
+        """Entry + button to call BluelinkClient.set_setpoint, in the
+        thermostat's own unit."""
+        ttk.Label(parent, text="Setpoint:", font=("Segoe UI", 10, "bold")).grid(row=row, column=column, sticky="w", pady=5)
         self.setpoint_var = tk.StringVar()
         setpoint_entry = ttk.Entry(parent, textvariable=self.setpoint_var, width=10)
         setpoint_entry.grid(row=row, column=column + 1, sticky="w", pady=5)
@@ -201,7 +202,7 @@ class ThreePaneApp(tk.Tk):
         for key in dev_status.field_names:
             self.log_message(f"Processing field '{key}'")   
             value = getattr(dev_status, key)
-            self.status[key].configure(text=value)
+            self.status[key].configure(text=str(value))
             self.log_message(f"Updated '{key}' to '{value}'")
 
     # -------------------------------
@@ -359,16 +360,16 @@ class ThreePaneApp(tk.Tk):
         text = self.setpoint_var.get().strip()
         if not text: return
         try:
-            celsius = float(text)
+            degrees = float(text)
         except ValueError:
             self.log_message(f"Invalid setpoint '{text}' (expected a number)")
             return
         device = self._selected_device
-        self.log_message(f"Setting setpoint to {celsius}C...")
+        self.log_message(f"Setting setpoint to {degrees} degrees...")
 
         def worker():
-            status = self.client.set_setpoint(device, celsius)
-            self._ui_queue.put(lambda: self._show_set_result(f"Set setpoint to {celsius}C", status))
+            status = self.client.set_setpoint(device, degrees)
+            self._ui_queue.put(lambda: self._show_set_result(f"Set setpoint to {degrees} degrees", status))
         threading.Thread(target=worker, daemon=True).start()
 
     def _show_set_result(self, action_label, status):

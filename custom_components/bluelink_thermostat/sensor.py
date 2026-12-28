@@ -11,11 +11,16 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import WEEKDAYS, EntityCategory, UnitOfTemperature
+from homeassistant.const import (
+    PERCENTAGE,
+    WEEKDAYS,
+    EntityCategory,
+    UnitOfTemperature,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .BluelinkClient import SCHEDULE_PERIODS
+from .BluelinkClient import FAHRENHEIT, SCHEDULE_PERIODS
 from .coordinator import BluelinkConfigEntry, BluelinkCoordinator, Thermostat
 from .entity import BluelinkEntity, async_add_per_thermostat
 from .schedule import (
@@ -24,6 +29,7 @@ from .schedule import (
     current_schedule,
     schedule_attributes,
 )
+from .setpoint import current_setpoint
 
 PARALLEL_UPDATES = 0
 
@@ -36,6 +42,8 @@ class BluelinkSensorDescription(SensorEntityDescription):
     value: Callable[[Thermostat], str | int | float | datetime | None]
     # The value is only meaningful while the thermostat is online.
     needs_online: bool = False
+    # Which thermostats get this sensor.
+    supported: Callable[[Thermostat], bool] = lambda thermostat: True
 
 
 def _override_until(thermostat: Thermostat) -> str | None:
@@ -56,6 +64,15 @@ SENSORS = (
             t.status.temperature_c if "Status_01" in t.status.raw else None
         ),
         needs_online=True,
+    ),
+    BluelinkSensorDescription(
+        key="humidity",
+        device_class=SensorDeviceClass.HUMIDITY,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
+        value=lambda t: t.status.humidity,
+        needs_online=True,
+        supported=lambda t: t.status.humidity is not None,
     ),
     BluelinkSensorDescription(
         key="override_until",
@@ -108,7 +125,9 @@ async def async_setup_entry(
             lambda coordinator, uuid, description=description: BluelinkSensor(
                 coordinator, uuid, description
             ),
+            description.supported,
         )
+    async_add_per_thermostat(entry, async_add_entities, BluelinkTargetSensor)
     async_add_per_thermostat(entry, async_add_entities, BluelinkScheduleSensor)
 
 
@@ -141,6 +160,37 @@ class BluelinkSensor(BluelinkEntity, SensorEntity):
         return self.entity_description.value(self.thermostat)
 
 
+class BluelinkTargetSensor(BluelinkEntity, SensorEntity):
+    """The climate entity's setpoint, for graphs and long-term statistics."""
+
+    _attr_translation_key = "target_temperature"
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, coordinator: BluelinkCoordinator, uuid: str) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, uuid)
+        self._attr_unique_id = f"{uuid}_target_temperature"
+
+    @property
+    def available(self) -> bool:
+        """Return whether the setpoint is current."""
+        return super().available and self.thermostat.online
+
+    @property
+    def native_unit_of_measurement(self) -> str:
+        """Return the thermostat's own unit, so that the setpoint is exact."""
+        if self.thermostat.status.unit == FAHRENHEIT:
+            return UnitOfTemperature.FAHRENHEIT
+        return UnitOfTemperature.CELSIUS
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the setpoint for the current mode, or None if off."""
+        return current_setpoint(self.coordinator, self._uuid)
+
+
 class BluelinkScheduleSensor(BluelinkEntity, SensorEntity):
     """The current schedule period, with the stored programmes as attributes.
 
@@ -151,7 +201,8 @@ class BluelinkScheduleSensor(BluelinkEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = list(SCHEDULE_PERIODS)
     _unrecorded_attributes = frozenset(
-        {"edit_status", "edited_days"} | {f"program_{n}" for n in range(1, 8)}
+        {"edit_status", "edited_days", "temperature_unit"}
+        | {f"program_{n}" for n in range(1, 8)}
     )
 
     def __init__(self, coordinator: BluelinkCoordinator, uuid: str) -> None:
@@ -174,12 +225,11 @@ class BluelinkScheduleSensor(BluelinkEntity, SensorEntity):
         """Return every programme, as requested if an edit is in progress."""
         writer = self.coordinator.writer(self._uuid)
         edit: ScheduleEdit | None = writer.pending(SCHEDULE)
+        scale = self.thermostat.status.scale
         return {
-            # The temperature encoding is only confirmed in Celsius.
-            **schedule_attributes(
-                current_schedule(self.coordinator, self._uuid),
-                celsius=bool(self.thermostat.status.is_celsius),
-            ),
+            **schedule_attributes(current_schedule(self.coordinator, self._uuid)),
+            # Of the setpoints above, which are None if this is.
+            "temperature_unit": scale.unit if scale else None,
             "edit_status": writer.progress(SCHEDULE),
             "edited_days": [WEEKDAYS[n - 1] for n in sorted(edit.days)] if edit else [],
         }

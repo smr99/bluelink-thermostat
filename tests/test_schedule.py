@@ -15,7 +15,11 @@ from homeassistant.components.persistent_notification import (
 from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.bluelink_thermostat import schedule, writer
-from custom_components.bluelink_thermostat.BluelinkClient import DaySchedule
+from custom_components.bluelink_thermostat.BluelinkClient import (
+    CELSIUS,
+    DaySchedule,
+    TemperatureScale,
+)
 from custom_components.bluelink_thermostat.schedule import (
     async_request_schedule,
     current_schedule,
@@ -27,6 +31,7 @@ from tests.test_writes import bodies, settle
 ORIGINAL = "07004000800400180040022003000700500080046018005002200560"
 MORNING_0710 = "07104000800400180040022003000710500080046018005002200560"
 WEEKDAYS = range(1, 6)
+HALF_C = TemperatureScale(CELSIUS, 2)
 HOLD = 20  # Shorter than the real one, to save time
 
 
@@ -71,7 +76,7 @@ async def test_weekday_setpoint_edit_matches_the_app(hass, entry, sim):
     after = "07104000800380180040022003400710500080046018005002200560"
     sim.state.update({f"PGM_0{n}": before for n in WEEKDAYS})
     await entry.runtime_data.async_refresh()
-    request(entry, WEEKDAYS, "day", heat_c=19.0)
+    request(entry, WEEKDAYS, "day", heat=19.0)
     await settle(hass, entry)
     assert bodies(sim) == [{f"PGM_0{n}": after for n in WEEKDAYS} | {"PGM_08": "1111100"}]
 
@@ -81,7 +86,7 @@ async def test_weekend_edit_with_cool_below_heat_matches_the_app(hass, entry, si
     after = "07004000800400180040022103200700500080046018003802210560"
     sim.state.update({f"PGM_0{n}": before for n in (6, 7)})
     await entry.runtime_data.async_refresh()
-    request(entry, [6, 7], "evening", cool_c=19.0)
+    request(entry, [6, 7], "evening", cool=19.0)
     await settle(hass, entry)
     assert bodies(sim) == [{"PGM_06": after, "PGM_07": after, "PGM_08": "0000011"}]
 
@@ -104,10 +109,10 @@ async def test_second_edit_keeps_the_pending_one(hass, entry, sim):
     sim.plan = ["drop", "apply"]
     request(entry, [1, 2], "morning", time="07:10")
     await asyncio.sleep(SCALE)
-    request(entry, [2, 3], "evening", heat_c=21.0)
+    request(entry, [2, 3], "evening", heat=21.0)
     await settle(hass, entry)
     days = current_schedule(entry.runtime_data, UUID)
-    assert [(days[n]["morning"].time, days[n]["evening"].heat_c) for n in (1, 2, 3)] == [
+    assert [(days[n]["morning"].time, days[n]["evening"].heat) for n in (1, 2, 3)] == [
         ("07:10", 20.0), ("07:10", 21.0), ("07:00", 21.0)]
     assert not notifications(hass)
 
@@ -118,7 +123,7 @@ async def test_replaced_edit_landing_late_is_not_a_conflict(hass, entry, sim):
     await asyncio.sleep(SCALE)
     request(entry, [1], "morning", time="07:20")
     await settle(hass, entry)
-    assert DaySchedule(sim.state["PGM_01"]).periods["morning"].time == "07:20"
+    assert DaySchedule(sim.state["PGM_01"], HALF_C).periods["morning"].time == "07:20"
     assert not notifications(hass)
 
 
@@ -151,7 +156,7 @@ async def test_change_made_elsewhere_is_not_overwritten(hass, entry, sim):
 async def test_idle_thermostat_gets_all_days_at_check_in(hass, entry, sim):
     sim.plan = ["checkin"]
     sim.check_in_after(30)
-    request(entry, range(1, 8), "night", cool_c=27.0)
+    request(entry, range(1, 8), "night", cool=27.0)
     assert await settle(hass, entry) <= 45 + HOLD
     assert {sim.state[f"PGM_0{n}"][-3:] for n in range(1, 8)} == {"540"}
 
@@ -160,9 +165,9 @@ async def test_idle_thermostat_gets_all_days_at_check_in(hass, entry, sim):
     ("morning", {"time": "08:00"}, "schedule_order"),
     ("night", {"time": "17:00"}, "schedule_order"),
     ("morning", {"time": "07:05"}, "schedule_time_step"),
-    ("morning", {"heat_c": 6.5}, "schedule_setpoint"),
-    ("morning", {"cool_c": 32.5}, "schedule_setpoint"),
-    ("morning", {"heat_c": 20.25}, "schedule_setpoint"),
+    ("morning", {"heat": 6.5}, "schedule_setpoint"),
+    ("morning", {"cool": 32.5}, "schedule_setpoint"),
+    ("morning", {"heat": 20.25}, "schedule_setpoint"),
 ])
 async def test_invalid_edit_is_refused(hass, entry, sim, period, change, key):
     with pytest.raises(ServiceValidationError) as error:
@@ -171,7 +176,8 @@ async def test_invalid_edit_is_refused(hass, entry, sim, period, change, key):
     assert not entry.runtime_data.writer(UUID)._pending
 
 
-@pytest.mark.parametrize("state", [{"Installer_Setting_07": "3"}, {"PGM_05": "garbage"}])
+@pytest.mark.parametrize("state", [
+    {"Installer_Setting_09": ""}, {"Installer_Setting_11": ""}, {"PGM_05": "garbage"}])
 async def test_schedule_not_editable(hass, entry, sim, state):
     sim.state.update(state)
     await entry.runtime_data.async_refresh()
@@ -180,8 +186,8 @@ async def test_schedule_not_editable(hass, entry, sim, state):
     assert error.value.translation_key == "schedule_not_editable"
 
 
-@pytest.mark.parametrize("days", [{}, {0: DaySchedule(ORIGINAL)}, {8: DaySchedule(ORIGINAL)},
-                                  {1: DaySchedule("garbage")}])
+@pytest.mark.parametrize("days", [{}, {0: DaySchedule(ORIGINAL, HALF_C)}, {8: DaySchedule(ORIGINAL, HALF_C)},
+                                  {1: DaySchedule("garbage", HALF_C)}])
 async def test_client_refuses_nonsense(entry, sim, days):
     coordinator = entry.runtime_data
     with pytest.raises(ValueError):
@@ -201,7 +207,7 @@ async def test_edit_that_is_undone_is_sent_again(hass, entry, sim):
     request(entry, [3], "night", time="22:10")
     await settle(hass, entry)
     assert len(sim.writes) == 2
-    assert DaySchedule(sim.state["PGM_03"]).periods["night"].time == "22:10"
+    assert DaySchedule(sim.state["PGM_03"], HALF_C).periods["night"].time == "22:10"
     assert not notifications(hass)
 
 
@@ -265,11 +271,11 @@ def attrs(hass):
 
 
 async def test_action_changes_only_what_is_given(hass, entry, sim):
-    await set_schedule(hass, days=["mon", "sun"], start_time="22:10:00", cool_c=27)
+    await set_schedule(hass, days=["mon", "sun"], start_time="22:10:00", cool=27)
     await settle(hass, entry)
     edited = ORIGINAL.replace("2200300", "2210300").replace("2200560", "2210540")
     assert bodies(sim) == [{"PGM_01": edited, "PGM_07": edited, "PGM_08": "1000001"}]
-    await set_schedule(hass, days="wed", period="day", heat_c=19)
+    await set_schedule(hass, days="wed", period="day", heat=19)
     await settle(hass, entry)
     assert bodies(sim)[1:] == [
         {"PGM_03": ORIGINAL.replace("0800400", "0800380"), "PGM_08": "0010000"}]
@@ -278,26 +284,26 @@ async def test_action_changes_only_what_is_given(hass, entry, sim):
 async def test_progress_is_shown(hass, entry, sim):
     sim.plan = ["drop", "apply"]
     assert (attrs(hass)["edit_status"], attrs(hass)["edited_days"]) == (None, [])
-    await set_schedule(hass, days=["wed", "mon"], heat_c=16)
+    await set_schedule(hass, days=["wed", "mon"], heat=16)
     assert (attrs(hass)["edit_status"], attrs(hass)["edited_days"]) == ("waiting", ["mon", "wed"])
-    assert attrs(hass)["program_3"]["night"]["heat_c"] == 16
-    assert attrs(hass)["program_2"]["night"]["heat_c"] == 15
+    assert attrs(hass)["program_3"]["night"]["heat"] == 16
+    assert attrs(hass)["program_2"]["night"]["heat"] == 15
     await asyncio.sleep(18 * SCALE)
     assert attrs(hass)["edit_status"] == "checking"
     await settle(hass, entry)
     assert (attrs(hass)["edit_status"], attrs(hass)["edited_days"]) == (None, [])
-    assert attrs(hass)["program_3"]["night"]["heat_c"] == 16
+    assert attrs(hass)["program_3"]["night"]["heat"] == 16
 
 
 async def test_failure_is_shown_until_the_next_edit(hass, entry, sim, monkeypatch):
     monkeypatch.setattr(writer, "GIVE_UP_AFTER", 15 * SCALE)
     sim.plan = ["drop"]
-    await set_schedule(hass, heat_c=16)
+    await set_schedule(hass, heat=16)
     await settle(hass, entry)
     assert attrs(hass)["edit_status"] == "failed"
-    assert attrs(hass)["program_3"]["night"]["heat_c"] == 15
+    assert attrs(hass)["program_3"]["night"]["heat"] == 15
     sim.plan = ["apply"]
-    await set_schedule(hass, heat_c=16)
+    await set_schedule(hass, heat=16)
     await settle(hass, entry)
     assert attrs(hass)["edit_status"] is None
     assert not notifications(hass)
@@ -308,10 +314,10 @@ async def test_stale_edit_is_refused(hass, entry, sim):
     sim.state["PGM_03"] = MORNING_0710
     await entry.runtime_data.async_refresh()
     with pytest.raises(ServiceValidationError) as error:
-        await set_schedule(hass, heat_c=16, based_on=based_on)
+        await set_schedule(hass, heat=16, based_on=based_on)
     assert error.value.translation_key == "schedule_changed"
     assert not sim.writes
-    await set_schedule(hass, heat_c=16, based_on={"program_3": attrs(hass)["program_3"]})
+    await set_schedule(hass, heat=16, based_on={"program_3": attrs(hass)["program_3"]})
     await settle(hass, entry)
     assert len(sim.writes) == 1
 
@@ -321,7 +327,7 @@ async def test_stale_edit_is_refused(hass, entry, sim):
     ({"start_time": "22:05"}, "schedule_time_step"),
     ({"start_time": "22:10:30"}, "schedule_time_step"),
     ({"start_time": "17:00"}, "schedule_order"),
-    ({"heat_c": 40}, "schedule_setpoint"),
+    ({"heat": 40}, "schedule_setpoint"),
 ])
 async def test_action_refuses_invalid_edit(hass, entry, sim, data, key):
     with pytest.raises(ServiceValidationError) as error:
@@ -331,7 +337,7 @@ async def test_action_refuses_invalid_edit(hass, entry, sim, data, key):
 
 
 @pytest.mark.parametrize("data", [
-    {"days": [], "heat_c": 16}, {"days": ["someday"], "heat_c": 16}, {"period": "noon", "heat_c": 16},
+    {"days": [], "heat": 16}, {"days": ["someday"], "heat": 16}, {"period": "noon", "heat": 16},
 ])
 async def test_action_refuses_malformed_data(hass, entry, sim, data):
     with pytest.raises(vol.Invalid):

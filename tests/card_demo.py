@@ -10,6 +10,9 @@ simulator can be changed while it runs, for example:
 
     curl localhost:8098/sim -d '{"plan": ["drop"]}'
     curl localhost:8098/sim -d '{"state": {"Status_04": "1"}, "online": false}'
+
+To start with a thermostat in Fahrenheit, or one with whole degrees Celsius, add
+fahrenheit or whole after the port.
 """
 
 import asyncio
@@ -29,7 +32,8 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.bluelink_thermostat import BluelinkClient, card, writer
 from custom_components.bluelink_thermostat.const import DOMAIN
-from tests.simulator import PASSWORD, Simulator
+from tests.simulator import (
+    FAHRENHEIT_STATE, PASSWORD, WHOLE_CELSIUS_STATE, WHOLE_DEGREE_SERIAL, Simulator)
 
 SCALE = 0.1
 
@@ -68,8 +72,13 @@ PAGE = """<!DOCTYPE html>
 </script></html>"""
 
 
-async def main(port):
+async def main(port, kind=None):
     sim = Simulator(scale=SCALE)
+    if kind == "fahrenheit":
+        sim.state.update(FAHRENHEIT_STATE)
+    elif kind == "whole":
+        sim.state.update(WHOLE_CELSIUS_STATE)
+        sim.serial = WHOLE_DEGREE_SERIAL
     sim.start()
     BluelinkClient.BASE_URL = sim.url
     for name in ("CONFIRM_POLL_INTERVAL", "RESEND_INTERVAL", "GIVE_UP_AFTER"):
@@ -150,4 +159,4 @@ async def main(port):
 
 
 if __name__ == "__main__":
-    asyncio.run(main(int(sys.argv[1]) if len(sys.argv) > 1 else 8098))
+    asyncio.run(main(int(sys.argv[1]) if len(sys.argv) > 1 else 8098, *sys.argv[2:3]))

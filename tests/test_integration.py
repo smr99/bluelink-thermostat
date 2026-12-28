@@ -7,7 +7,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry, entity_registry
 
 from custom_components.bluelink_thermostat.const import DOMAIN
-from tests.simulator import PASSWORD, UUID
+from tests.simulator import HALF_DEGREE_SERIAL, PASSWORD, UUID
 
 CLIMATE = "climate.hallway"
 
@@ -31,7 +31,7 @@ async def test_entities(hass, entry):
     assert attrs["hvac_modes"] == ["off", "heat", "cool"]
     assert hass.states.get(online_id(hass)).state == "on"
     device = device_registry.async_get(hass).async_get_device_by_identifier((DOMAIN, UUID), entry.entry_id)
-    assert (device.name, device.manufacturer, device.serial_number) == ("Hallway", "Braeburn", "SIM1")
+    assert (device.name, device.manufacturer, device.serial_number) == ("Hallway", "Braeburn", HALF_DEGREE_SERIAL)
 
 
 @pytest.mark.parametrize("state, action", [
@@ -64,7 +64,7 @@ async def test_offline_thermostat(hass, entry, sim):
 
 
 async def test_missing_values_are_unknown(hass, entry, sim):
-    sim.state = {"Installer_Setting_07": "2"}
+    sim.state = {"Installer_Setting_09": "0"}
     await entry.runtime_data.async_refresh()
     state = hass.states.get(CLIMATE)
     assert state.state == "unknown"
@@ -72,8 +72,8 @@ async def test_missing_values_are_unknown(hass, entry, sim):
         assert state.attributes[name] is None, name
 
 
-async def test_fahrenheit_has_no_setpoint(hass, entry, sim):
-    sim.state["Installer_Setting_07"] = "3"
+async def test_unknown_unit_has_no_setpoint(hass, entry, sim):
+    del sim.state["Installer_Setting_09"]
     await entry.runtime_data.async_refresh()
     assert not hass.states.get(CLIMATE).attributes["supported_features"] & 1
     assert hass.states.get(CLIMATE).attributes.get("temperature") is None

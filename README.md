@@ -41,8 +41,10 @@ isn't known.
 The **Cancel hold** button returns the thermostat to its schedule, like choosing
 Schedule. It is unavailable unless a hold is active.
 
-Setpoints are only available when the thermostat is set to Celsius. How it
-stores them in Fahrenheit hasn't been confirmed.
+Thermostats set to Celsius or Fahrenheit both work. Setpoints are in steps of 1 °F, or
+0.5 °C or 1 °C depending on the model. Home Assistant converts them if it uses the other
+unit. So far this has only been tried on a real thermostat in Celsius with steps of
+0.5 °C, so check that the setpoint shown matches yours before changing it.
 
 The **Schedule** calendar shows the thermostat's weekly schedule, with an event
 for each period and its setpoint for the current mode. It is read-only and
@@ -51,12 +53,17 @@ agrees with Home Assistant's time zone.
 
 The sensors are:
 
-- Temperature, and the time an override ends. That time is as the thermostat's
-  own clock shows it.
+- Temperature, and target temperature, which is the setpoint for the current mode and is
+  unknown when the thermostat is off. Both have long-term statistics, so you can graph
+  one against the other.
+- Humidity, only if the thermostat has a humidity sensor. This hasn't been tried on a
+  real one.
+- The time an override ends, as the thermostat's own clock shows it.
 - Online status and when the thermostat last checked in.
 - Schedule period: morning, day, evening or night. Its attributes list the
   start time and heat and cool setpoints of every period in the thermostat's
-  seven daily programmes. Programmes 1 to 7 are Monday to Sunday. While an edit
+  seven daily programmes. Programmes 1 to 7 are Monday to Sunday. The setpoints are in
+  the thermostat's own unit, which `temperature_unit` gives. While an edit
   is in progress they show the requested schedule, `edited_days` lists its days,
   and `edit_status` is `waiting`, `checking` or `failed`.
 - Off until you enable them: Wi-Fi network, account timezone, geofencing, state
@@ -117,10 +124,15 @@ stay the same. For example:
       days: [mon, tue, wed, thu, fri]
       period: night
       start_time: "22:10"
-      heat_c: 17
+      heat: 17
 
-Start times are in steps of 10 minutes and setpoints in steps of 0.5 °C, and
-periods must stay in order. The thermostat has to be set to Celsius.
+Use `heat` and `cool` for the setpoints, in the thermostat's own unit even if Home
+Assistant uses the other one. A setpoint in the wrong unit is refused, because it is
+outside the thermostat's limits. Start times are in steps of 10 minutes, and periods must
+stay in order. If a period has its own fan setting, that is kept.
+
+Before version 0.10.0, `heat` and `cool` were called `heat_c` and `cool_c`, here and in the
+sensor's attributes.
 
 To avoid overwriting a change made elsewhere, `based_on` can hold the `program_`
 attributes that the edit started from. The edit is refused if they have changed.
@@ -148,6 +160,13 @@ To see each attempt, turn on debug logging for the integration.
 
     python3 -m venv .venv
     .venv/bin/pip install -r requirements-dev.txt
+
+`dev-app.py` is a desktop tool for exploring the API with a real account. Run it
+with `.venv/bin/python dev-app.py`. It needs `BLUELINK_USERNAME` and
+`BLUELINK_PASSWORD`, which can be set via environment variables or stored in a `.env` file.
+
+### Automated Tests
+
     .venv/bin/python -m pytest -n auto
 
 `tests/simulator.py` imitates the cloud and a thermostat that ignores some
@@ -155,10 +174,6 @@ changes. No test contacts the real service.
 
 `python -m tests.card_demo` shows the schedule card against the simulator, at
 http://localhost:8098.
-
-`dev-app.py` is a desktop tool for exploring the API with a real account. Run it
-with `.venv/bin/python dev-app.py`. It needs `BLUELINK_USERNAME` and
-`BLUELINK_PASSWORD`, which can be in a `.env` file.
 
 ## Credits
 

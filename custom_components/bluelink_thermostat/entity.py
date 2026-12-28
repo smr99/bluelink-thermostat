@@ -47,14 +47,22 @@ def async_add_per_thermostat(
     entry: BluelinkConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
     factory: Callable[[BluelinkCoordinator, str], BluelinkEntity],
+    supported: Callable[[Thermostat], bool] = lambda thermostat: True,
 ) -> None:
-    """Add an entity for each thermostat, including any that appear later."""
+    """Add an entity for each thermostat that supports it.
+
+    This includes any that appear, or start to support it, later.
+    """
     coordinator = entry.runtime_data
     known: set[str] = set()
 
     @callback
     def add_new() -> None:
-        if new := coordinator.data.keys() - known:
+        if new := {
+            uuid
+            for uuid, thermostat in coordinator.data.items()
+            if uuid not in known and supported(thermostat)
+        }:
             known.update(new)
             async_add_entities(factory(coordinator, uuid) for uuid in new)
 

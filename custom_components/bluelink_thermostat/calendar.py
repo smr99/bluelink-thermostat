@@ -95,16 +95,14 @@ class BluelinkScheduleCalendar(BluelinkEntity, CalendarEntity):
     def _summary(self, name: str, period: SchedulePeriod) -> str:
         """Return the period's name, and its setpoint in the current mode."""
         status = self.thermostat.status
-        setpoint = {"heat": period.heat_c, "cool": period.cool_c}.get(
-            status.system_mode
-        )
-        # The temperature encoding is only confirmed in Celsius.
-        if setpoint is None or not status.is_celsius:
+        setpoint = {"heat": period.heat, "cool": period.cool}.get(status.system_mode)
+        if setpoint is None:
             return name.capitalize()
-        return f"{name.capitalize()}: {status.system_mode} {setpoint:g} °C"
+        return f"{name.capitalize()}: {status.system_mode} {setpoint:g} {status.unit}"
 
     def _setpoints(self, period: SchedulePeriod) -> str | None:
         """Return both of the period's setpoints."""
-        if not self.thermostat.status.is_celsius:
+        if period.heat is None or period.cool is None:
             return None
-        return f"Heat {period.heat_c:g} °C, cool {period.cool_c:g} °C"
+        unit = self.thermostat.status.unit
+        return f"Heat {period.heat:g} {unit}, cool {period.cool:g} {unit}"

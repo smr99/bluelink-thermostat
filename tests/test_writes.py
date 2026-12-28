@@ -54,7 +54,7 @@ def send_times(sim):
     ("set_hvac_mode", {"hvac_mode": "cool"}, {"User_Setting_02": 2}, None, "cool"),
     ("turn_off", {}, {"User_Setting_02": 0}, None, "off"),
     ("set_fan_mode", {"fan_mode": "circulate"}, {"User_Setting_03": 3}, "fan_mode", "circulate"),
-    ("set_temperature", {"temperature": 22.5}, {"User_Setting_04": 45}, "temperature", 22.5),
+    ("set_temperature", {"temperature": 22.5}, {"User_Setting_04": "45"}, "temperature", 22.5),
     ("set_preset_mode", {"preset_mode": "hold"}, {"Status_04": 1}, "preset_mode", "hold"),
     ("set_preset_mode", {"preset_mode": "override"}, {"Status_05": 1}, "preset_mode", "override"),
 ])
@@ -76,7 +76,7 @@ async def test_dropped_change_is_resent(hass, entry, sim, dropped):
     await call(hass, "set_temperature", temperature=23)
     await settle(hass, entry)
     assert attr(hass, "temperature") == 23
-    assert bodies(sim) == [{"User_Setting_04": 46}] * (dropped + 1)
+    assert bodies(sim) == [{"User_Setting_04": "46"}] * (dropped + 1)
     for actual, due in zip(send_times(sim), (0, 10, 20)):
         assert due - 0.5 <= actual <= due + 4
     assert not notifications(hass)
@@ -96,7 +96,7 @@ async def test_change_that_never_applies(hass, entry, sim):
     assert len(sim.reads) >= 80
 
     # If it lands after all, the next regular poll clears the notification.
-    sim.apply({"User_Setting_04": 46})
+    sim.apply({"User_Setting_04": "46"})
     await entry.runtime_data.async_refresh()
     assert attr(hass, "temperature") == 23
     assert not notifications(hass)
@@ -116,7 +116,7 @@ async def test_newer_change_replaces_pending_one(hass, entry, sim):
     await call(hass, "set_temperature", temperature=24)
     await settle(hass, entry)
     assert attr(hass, "temperature") == 24
-    assert bodies(sim) == [{"User_Setting_04": 46}, {"User_Setting_04": 48}]
+    assert bodies(sim) == [{"User_Setting_04": "46"}, {"User_Setting_04": "48"}]
     assert not notifications(hass)
 
 
@@ -128,7 +128,7 @@ async def test_changing_back_is_sent_not_assumed(hass, entry, sim):
     await asyncio.sleep(1 * SCALE)
     await call(hass, "set_temperature", temperature=21)
     await settle(hass, entry)
-    assert bodies(sim) == [{"User_Setting_04": 46}, {"User_Setting_04": 42}]
+    assert bodies(sim) == [{"User_Setting_04": "46"}, {"User_Setting_04": "42"}]
     assert sim.state["User_Setting_04"] == "42"
     assert attr(hass, "temperature") == 21
 
@@ -140,7 +140,7 @@ async def test_mode_is_confirmed_before_setpoint(hass, entry, sim):
     assert attr(hass, "temperature") == 24
     await settle(hass, entry)
     assert bodies(sim) == [
-        {"User_Setting_02": 2}, {"User_Setting_02": 2}, {"User_Setting_05": 48}]
+        {"User_Setting_02": 2}, {"User_Setting_02": 2}, {"User_Setting_05": "48"}]
     assert sim.state["User_Setting_04"] == "42"  # Heat setpoint untouched
 
 
@@ -159,7 +159,7 @@ async def test_two_settings_at_once(hass, entry, sim):
     await call(hass, "set_fan_mode", fan_mode="on")
     await call(hass, "set_temperature", temperature=22)
     await settle(hass, entry)
-    assert bodies(sim) == [{"User_Setting_03": 1}, {"User_Setting_04": 44}]
+    assert bodies(sim) == [{"User_Setting_03": 1}, {"User_Setting_04": "44"}]
 
 
 async def report_mode(entry, sim, value):

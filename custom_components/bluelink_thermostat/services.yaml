@@ -23,23 +23,21 @@ set_schedule:
       example: "22:10"
       selector:
         time:
-    heat_c:
+    heat:
       example: 19
       selector:
         number:
           min: 5
-          max: 37
+          max: 99
           step: 0.5
-          unit_of_measurement: °C
           mode: box
-    cool_c:
+    cool:
       example: 25
       selector:
         number:
           min: 5
-          max: 37
+          max: 99
           step: 0.5
-          unit_of_measurement: °C
           mode: box
     based_on:
       advanced: true

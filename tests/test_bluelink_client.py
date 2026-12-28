@@ -4,6 +4,7 @@ import pytest
 
 from custom_components.bluelink_thermostat.BluelinkClient import (
     BASE_URL,
+    CELSIUS,
     WRITE_TIMEOUT,
     BluelinkAuthError,
     BluelinkClient,
@@ -11,7 +12,10 @@ from custom_components.bluelink_thermostat.BluelinkClient import (
     BluelinkError,
     BluelinkRateLimitError,
     Device,
+    TemperatureScale,
 )
+
+HALF_DEGREE_SERIAL = "BL04000001"
 
 
 class DummyResponse:
@@ -302,29 +306,29 @@ def test_set_system_mode_returns_none_on_malformed_json():
 
 def test_set_setpoint_writes_heat_setpoint_when_mode_is_heat():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.get.return_value = DummyResponse(
-        {"is_online": True, "state_data": {"User_Setting_02": "1"}}
+        {"is_online": True, "state_data": {"User_Setting_02": "1", "Installer_Setting_09": "0"}}
     )
     session.post.return_value = DummyResponse(
-        {"is_online": True, "state_data": {"User_Setting_04": "44"}}
+        {"is_online": True, "state_data": {"User_Setting_04": "44", "Installer_Setting_09": "0"}}
     )
 
     client = BluelinkClient("u", "p", session=session)
     status = client.set_setpoint(device, 22)
 
     assert status is not None
-    assert status.setpoint_c == 22.0
+    assert status.setpoint == 22.0
     called_url = session.post.call_args[0][0]
     assert called_url == f"{BASE_URL}/manage/u1/setstateattr/?wait=True"
-    assert session.post.call_args[1]["json"] == {"User_Setting_04": 44}
+    assert session.post.call_args[1]["json"] == {"User_Setting_04": "44"}
 
 
 def test_set_setpoint_writes_cool_setpoint_when_mode_is_cool():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.get.return_value = DummyResponse(
-        {"is_online": True, "state_data": {"User_Setting_02": "2"}}
+        {"is_online": True, "state_data": {"User_Setting_02": "2", "Installer_Setting_09": "0"}}
     )
     session.post.return_value = DummyResponse(
         {"is_online": True, "state_data": {"User_Setting_02": "2", "User_Setting_05": "50"}}
@@ -334,12 +338,12 @@ def test_set_setpoint_writes_cool_setpoint_when_mode_is_cool():
     status = client.set_setpoint(device, 25)
 
     assert status is not None
-    assert session.post.call_args[1]["json"] == {"User_Setting_05": 50}
+    assert session.post.call_args[1]["json"] == {"User_Setting_05": "50"}
 
 
 def test_set_setpoint_writes_nothing_when_status_fetch_fails():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.get.return_value = DummyResponse({}, status_code=500)
 
     client = BluelinkClient("u", "p", session=session)
@@ -348,11 +352,11 @@ def test_set_setpoint_writes_nothing_when_status_fetch_fails():
     session.post.assert_not_called()
 
 
-def test_set_setpoint_writes_nothing_in_fahrenheit():
+def test_set_setpoint_writes_nothing_when_unit_is_unknown():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.get.return_value = DummyResponse(
-        {"is_online": True, "state_data": {"User_Setting_02": "1", "Installer_Setting_07": "3"}}
+        {"is_online": True, "state_data": {"User_Setting_02": "1", "Installer_Setting_07": "2"}}
     )
 
     client = BluelinkClient("u", "p", session=session)
@@ -361,24 +365,42 @@ def test_set_setpoint_writes_nothing_in_fahrenheit():
     session.post.assert_not_called()
 
 
-def test_set_setpoint_with_known_mode_skips_status_fetch():
+@pytest.mark.parametrize("serial, unit, mode, degrees, sent", [
+    ("BL03000001", "0", "1", 21, {"User_Setting_04": "21"}),
+    ("BL03000001", "0", "2", 7, {"User_Setting_05": "07"}),
+    ("BL03000001", "1", "1", 68, {"User_Setting_04": "68"}),
+    (HALF_DEGREE_SERIAL, "1", "2", 78, {"User_Setting_05": "78"}),
+])
+def test_set_setpoint_in_whole_degrees(serial, unit, mode, degrees, sent):
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", serial))
+    session.get.return_value = DummyResponse({"is_online": True, "state_data": {
+        "User_Setting_02": mode, "Installer_Setting_09": unit}})
+    session.post.return_value = DummyResponse({"is_online": True, "state_data": {}})
+
+    BluelinkClient("u", "p", session=session).set_setpoint(device, degrees)
+
+    assert session.post.call_args[1]["json"] == sent
+
+
+def test_set_setpoint_with_known_mode_and_scale_skips_status_fetch():
+    session = Mock()
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.post.return_value = DummyResponse({"is_online": True, "state_data": {}})
 
     client = BluelinkClient("u", "p", session=session)
-    client.set_setpoint(device, 24.5, mode="cool")
+    client.set_setpoint(device, 24.5, mode="cool", scale=TemperatureScale(CELSIUS, 2))
 
     session.get.assert_not_called()
-    assert session.post.call_args[1]["json"] == {"User_Setting_05": 49}
+    assert session.post.call_args[1]["json"] == {"User_Setting_05": "49"}
     assert session.post.call_args[1]["timeout"] == WRITE_TIMEOUT
 
 
 def test_set_setpoint_returns_none_on_request_failure():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.get.return_value = DummyResponse(
-        {"is_online": True, "state_data": {"User_Setting_02": "1"}}
+        {"is_online": True, "state_data": {"User_Setting_02": "1", "Installer_Setting_09": "0"}}
     )
     session.post.return_value = DummyResponse({}, status_code=500)
 
@@ -390,9 +412,9 @@ def test_set_setpoint_returns_none_on_request_failure():
 
 def test_set_setpoint_returns_none_on_malformed_json():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.get.return_value = DummyResponse(
-        {"is_online": True, "state_data": {"User_Setting_02": "1"}}
+        {"is_online": True, "state_data": {"User_Setting_02": "1", "Installer_Setting_09": "0"}}
     )
     session.post.return_value = DummyResponse(json_error=ValueError("bad json"))
 
@@ -408,7 +430,7 @@ def test_set_setpoint_returns_none_on_malformed_json():
 
 def test_set_hold_posts_to_setstateattr_with_confirmed_value():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.post.return_value = DummyResponse(
         {"is_online": True, "state_data": {"Status_04": "1"}}
     )
@@ -425,7 +447,7 @@ def test_set_hold_posts_to_setstateattr_with_confirmed_value():
 
 def test_set_hold_false_sends_zero():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.post.return_value = DummyResponse(
         {"is_online": True, "state_data": {"Status_04": "0"}}
     )
@@ -440,7 +462,7 @@ def test_set_hold_false_sends_zero():
 
 def test_set_hold_returns_none_on_request_failure():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.post.return_value = DummyResponse({}, status_code=500)
 
     client = BluelinkClient("u", "p", session=session)
@@ -451,7 +473,7 @@ def test_set_hold_returns_none_on_request_failure():
 
 def test_set_hold_returns_none_on_malformed_json():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.post.return_value = DummyResponse(json_error=ValueError("bad json"))
 
     client = BluelinkClient("u", "p", session=session)
@@ -466,7 +488,7 @@ def test_set_hold_returns_none_on_malformed_json():
 
 def test_set_override_cancels_with_confirmed_value():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.post.return_value = DummyResponse(
         {"is_online": True, "state_data": {"Status_05": "0"}}
     )
@@ -483,7 +505,7 @@ def test_set_override_cancels_with_confirmed_value():
 
 def test_set_override_true_sends_one():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.post.return_value = DummyResponse(
         {"is_online": True, "state_data": {"Status_05": "1"}}
     )
@@ -498,7 +520,7 @@ def test_set_override_true_sends_one():
 
 def test_set_override_returns_none_on_request_failure():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.post.return_value = DummyResponse({}, status_code=500)
 
     client = BluelinkClient("u", "p", session=session)
@@ -509,7 +531,7 @@ def test_set_override_returns_none_on_request_failure():
 
 def test_set_override_returns_none_on_malformed_json():
     session = Mock()
-    device = Device(make_device_payload("u1", "thermo1"))
+    device = Device(make_device_payload("u1", "thermo1", HALF_DEGREE_SERIAL))
     session.post.return_value = DummyResponse(json_error=ValueError("bad json"))
 
     client = BluelinkClient("u", "p", session=session)
