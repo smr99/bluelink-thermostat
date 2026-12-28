@@ -1,37 +1,108 @@
-"""The mode and setpoint in effect, or the ones that were just requested."""
+"""The system mode and setpoints: those in effect, or that were just requested."""
 
-from homeassistant.components.climate import HVACMode
+from typing import NamedTuple
+
 from homeassistant.core import callback
 
+from .BluelinkClient import AUTO_MODES, TemperatureScale
 from .coordinator import BluelinkCoordinator
+from .writer import Change
 
 MODE = "mode"
-# Heat and cool setpoints are separate settings on the thermostat.
-SETPOINTS = {HVACMode.HEAT: "heat_setpoint", HVACMode.COOL: "cool_setpoint"}
+SETPOINT = "setpoint"
 
-# The client's mode names are the same as Home Assistant's.
-HVAC_MODES = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL]
+
+class Setpoints(NamedTuple):
+    """Requested setpoints. None is left alone."""
+
+    heat: float | None
+    cool: float | None
+    scale: TemperatureScale
 
 
 @callback
-def current_mode(coordinator: BluelinkCoordinator, uuid: str) -> HVACMode | None:
-    """Return the system mode."""
-    mode = (
+def current_mode(coordinator: BluelinkCoordinator, uuid: str) -> str:
+    """Return the client's name for the system mode."""
+    return (
         coordinator.writer(uuid).pending(MODE)
         or coordinator.data[uuid].status.system_mode
     )
-    return HVACMode(mode) if mode in HVAC_MODES else None
 
 
 @callback
-def current_setpoint(coordinator: BluelinkCoordinator, uuid: str) -> float | None:
-    """Return the setpoint for the current mode, in the thermostat's own unit."""
-    mode = current_mode(coordinator, uuid)
-    if mode in (None, HVACMode.OFF):
-        return None
+def async_request_mode(coordinator: BluelinkCoordinator, uuid: str, mode: str) -> None:
+    """Change the system mode."""
+    device = coordinator.data[uuid].device
+    # The thermostat decides by itself which of the two auto modes it is in.
+    expected = AUTO_MODES if mode == "auto" else (mode,)
+    coordinator.writer(uuid).async_request(
+        Change(
+            MODE,
+            mode,
+            f"mode to {mode.replace('_', ' ')}",
+            lambda: coordinator.client.set_system_mode(device, mode),
+            lambda status: status.system_mode in expected,
+        )
+    )
+
+
+@callback
+def current_setpoint(
+    coordinator: BluelinkCoordinator, uuid: str, kind: str
+) -> float | None:
+    """Return the heat or cool setpoint, in the thermostat's own unit."""
     status = coordinator.data[uuid].status
-    if pending := coordinator.writer(uuid).pending(SETPOINTS[mode]):
-        degrees, scale = pending
-        if scale == status.scale:
+    pending: Setpoints | None = coordinator.writer(uuid).pending(SETPOINT)
+    if pending and pending.scale == status.scale:
+        degrees = getattr(pending, kind)
+        if degrees is not None:
             return degrees
-    return status.setpoint_for_mode(mode)
+    return status.setpoint_for_mode(kind)
+
+
+@callback
+def async_request_setpoints(
+    coordinator: BluelinkCoordinator,
+    uuid: str,
+    heat: float | None = None,
+    cool: float | None = None,
+) -> None:
+    """Change one or both setpoints, once any pending change of mode applies.
+
+    They are one change, so that two never disagree about the same setpoint, and
+    so that both go in one request, as from the app. Sent one at a time, the
+    first could be too close to the old value of the other.
+    """
+    device = coordinator.data[uuid].device
+    scale = coordinator.data[uuid].status.scale
+    writer = coordinator.writer(uuid)
+    earlier: Setpoints | None = writer.pending(SETPOINT)
+    if earlier and earlier.scale == scale:
+        heat = earlier.heat if heat is None else heat
+        cool = earlier.cool if cool is None else cool
+    wanted = {
+        kind: degrees
+        for kind, degrees in (("heat", heat), ("cool", cool))
+        if degrees is not None
+    }
+    writer.async_request(
+        Change(
+            SETPOINT,
+            Setpoints(heat, cool, scale),
+            " and ".join(
+                f"{kind} setpoint to {degrees:g} {scale.unit}"
+                for kind, degrees in wanted.items()
+            ),
+            lambda: coordinator.client.set_setpoints(device, scale, **wanted),
+            lambda status: (
+                status.scale == scale
+                and all(
+                    status.setpoint_for_mode(kind) == degrees
+                    for kind, degrees in wanted.items()
+                )
+            ),
+            after=MODE,
+            # The same numbers would mean something else in another unit.
+            conflicts=lambda status: status.scale != scale,
+        )
+    )

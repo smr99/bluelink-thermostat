@@ -13,6 +13,7 @@
       "state_version": {"default": "mdi:counter"},
       "mcu_update_attempt": {"default": "mdi:update"},
       "mcu_update_last_version": {"default": "mdi:chip"}
-    }
+    },
+    "switch": {"emergency_heat": {"default": "mdi:radiator"}}
   }
 }

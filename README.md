@@ -21,7 +21,8 @@ Requires Home Assistant 2026.12 or later.
 
 Each thermostat has a climate entity, a button to cancel a hold, a schedule
 calendar, sensors, and a diagnostics download. The climate entity has off, heat
-and cool modes, a setpoint, fan modes, and these presets:
+and cool modes, a setpoint, fan modes, and these presets. Some thermostats also have
+[auto and emergency heat](#auto-and-emergency-heat).
 
 | Preset | Meaning |
 |---|---|
@@ -54,7 +55,7 @@ agrees with Home Assistant's time zone.
 The sensors are:
 
 - Temperature, and target temperature, which is the setpoint for the current mode and is
-  unknown when the thermostat is off. Both have long-term statistics, so you can graph
+  unknown when the thermostat is off. In heat/cool mode, it is the one in use now. Both have long-term statistics, so you can graph
   one against the other.
 - Humidity, only if the thermostat has a humidity sensor. This hasn't been tried on a
   real one.
@@ -72,6 +73,19 @@ The sensors are:
 The diagnostics download has everything the thermostat reports, with names,
 locations, identifiers and credentials removed. Get it from the menu beside your
 account under **BlueLink Thermostat** in **Devices & services**.
+
+### Auto and emergency heat
+
+These haven't been tried on a real thermostat, only against a simulator that follows the
+manual and BlueLink's own web app. Please report how they work for you.
+
+- **Heat/cool** is the thermostat's auto mode, with a setpoint for each. You only have it
+  if auto changeover is enabled in the thermostat's installer settings. The setpoints then
+  have to be a few degrees apart, by an amount that is also set there. In heat or cool
+  mode, one that is set too close moves the other. In heat/cool mode, and in the schedule,
+  it is refused.
+- **Emergency heat** is a switch, only on heat pumps with two or three stages of heat. The
+  climate entity shows it as heat. Turning it off returns to the mode used before.
 
 ## Mode, preset and fan on the Thermostat card
 

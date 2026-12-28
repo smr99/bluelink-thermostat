@@ -61,6 +61,11 @@
         "name": "Schedule"
       }
     },
+    "switch": {
+      "emergency_heat": {
+        "name": "Emergency heat"
+      }
+    },
     "sensor": {
       "target_temperature": {
         "name": "Target temperature"
@@ -100,6 +105,12 @@
   "exceptions": {
     "no_setpoint_when_off": {
       "message": "Choose heat or cool before setting a temperature."
+    },
+    "wrong_setpoints_for_mode": {
+      "message": "Give a low and a high temperature in heat/cool mode, or a single temperature in heat or cool mode."
+    },
+    "setpoint_gap": {
+      "message": "Cool setpoints must be at least {gap} {unit} above heat setpoints, because auto changeover is enabled on the thermostat."
     },
     "setpoint_limits": {
       "message": "{mode} setpoints must be from {low} to {high} {unit}."

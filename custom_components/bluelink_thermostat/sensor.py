@@ -20,7 +20,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .BluelinkClient import FAHRENHEIT, SCHEDULE_PERIODS
+from .BluelinkClient import FAHRENHEIT, HEATING_MODES, SCHEDULE_PERIODS
 from .coordinator import BluelinkConfigEntry, BluelinkCoordinator, Thermostat
 from .entity import BluelinkEntity, async_add_per_thermostat
 from .schedule import (
@@ -29,7 +29,7 @@ from .schedule import (
     current_schedule,
     schedule_attributes,
 )
-from .setpoint import current_setpoint
+from .setpoint import current_mode, current_setpoint
 
 PARALLEL_UPDATES = 0
 
@@ -161,7 +161,10 @@ class BluelinkSensor(BluelinkEntity, SensorEntity):
 
 
 class BluelinkTargetSensor(BluelinkEntity, SensorEntity):
-    """The climate entity's setpoint, for graphs and long-term statistics."""
+    """The climate entity's setpoint, for graphs and long-term statistics.
+
+    In auto, it is the one that the thermostat is following now.
+    """
 
     _attr_translation_key = "target_temperature"
     _attr_device_class = SensorDeviceClass.TEMPERATURE
@@ -188,7 +191,13 @@ class BluelinkTargetSensor(BluelinkEntity, SensorEntity):
     @property
     def native_value(self) -> float | None:
         """Return the setpoint for the current mode, or None if off."""
-        return current_setpoint(self.coordinator, self._uuid)
+        mode = current_mode(self.coordinator, self._uuid)
+        # The thermostat starts on heat when it is changed to auto.
+        if mode in (*HEATING_MODES, "auto"):
+            return current_setpoint(self.coordinator, self._uuid, "heat")
+        if mode in ("cool", "auto_cool"):
+            return current_setpoint(self.coordinator, self._uuid, "cool")
+        return None
 
 
 class BluelinkScheduleSensor(BluelinkEntity, SensorEntity):

@@ -274,7 +274,7 @@ def test_set_system_mode_rejects_unknown_mode():
     client = BluelinkClient("u", "p", session=session)
 
     with pytest.raises(ValueError):
-        client.set_system_mode(device, "auto")
+        client.set_system_mode(device, "auto_heat")  # It chooses this itself
     session.post.assert_not_called()
 
 

@@ -111,10 +111,23 @@ def fan_mode_from_user_setting_03(value):
 # User_Setting_02 (heat/cool mode) confirmed via captured setstateattr
 # requests + readback: 0 -> Off, 1 -> Heat, 2 -> Cool. Writes to this
 # field only seem to land if sent right after the device's last check-in
-# (stale last_seen -> rejected, state_version unchanged); unconfirmed
-# values pass through raw rather than being guessed.
-SYSTEM_MODE_BY_VALUE = {"0": "off", "1": "heat", "2": "cool"}
-SYSTEM_MODE_TO_VALUE = {name: int(value) for value, name in SYSTEM_MODE_BY_VALUE.items()}
+# (stale last_seen -> rejected, state_version unchanged). The rest are from
+# the app's code, and haven't been seen live. In auto, the thermostat changes
+# between 4 and 5 by itself. The app only ever sends 4. Any other values pass
+# through raw rather than being guessed.
+EMERGENCY_HEAT = "emergency_heat"
+AUTO_MODES = ("auto_heat", "auto_cool")
+SYSTEM_MODE_BY_VALUE = {
+    "0": "off", "1": "heat", "2": "cool", "3": EMERGENCY_HEAT, "4": "auto_heat", "5": "auto_cool"}
+SYSTEM_MODE_TO_VALUE = {"off": 0, "heat": 1, "cool": 2, EMERGENCY_HEAT: 3, "auto": 4}
+HEATING_MODES = ("heat", EMERGENCY_HEAT, "auto_heat")
+
+# Installer_Setting_03, the type of system, from the app's code: 1 and 2 are
+# conventional, and 3, 4 and 5 are heat pumps with 1, 2 and 3 stages of heat.
+# The app offers emergency heat on these.
+EMERGENCY_HEAT_SYSTEMS = ("4", "5")
+# The app doesn't know what this one is either, but offers it no auto mode.
+UNKNOWN_SYSTEM = "6"
 
 def system_mode_from_user_setting_02(value):
     return SYSTEM_MODE_BY_VALUE.get(str(value), str(value))
@@ -363,8 +376,9 @@ class ThermostatStatus(JsonWrapper):
         # User_Setting_04 is the heat setpoint, User_Setting_05 is the cool
         # setpoint -- only the one matching the current system_mode is
         # actually live; the other just holds a stale/unrelated value.
+        # In auto, both are. This is then the one it is following now.
         # Defaults to the heat setpoint when mode is off/unknown.
-        return 'User_Setting_05' if mode == 'cool' else 'User_Setting_04'
+        return 'User_Setting_05' if mode in ('cool', 'auto_cool') else 'User_Setting_04'
 
     def setpoint_for_mode(self, mode):
         """Return the stored setpoint for a system mode, in the thermostat's
@@ -384,14 +398,14 @@ class ThermostatStatus(JsonWrapper):
         while heating and the fifth while the fan runs. The first was 1 while
         cooling, and all were 0 when idle, on another thermostat
         (jahdaic/Braeburn-BlueLink-HA). That would make the first the
-        compressor, so it is taken to mean heating in heat mode, as on a heat
-        pump. The other flags are unknown.
+        compressor, so it is taken to mean heating in the heating modes, as on
+        a heat pump. The app does the same.
         """
         flags = str(self._data.get('Status_07', ''))
         if len(flags) != 9 or set(flags) - {'0', '1'}:
             return None
         compressor, _, heat, _, fan = (flag == '1' for flag in flags[:5])
-        if heat or (compressor and self.system_mode == 'heat'):
+        if heat or (compressor and self.system_mode in HEATING_MODES):
             return 'heating'
         if compressor:
             return 'cooling'
@@ -440,6 +454,32 @@ class ThermostatStatus(JsonWrapper):
         low, high = {'heat': (heat_low, heat_high), 'cool': (cool_low, cool_high)}.get(
             mode, (min(heat_low, cool_low), max(heat_high, cool_high)))
         return (float(low), float(high)) if low < high else None
+
+    @property
+    def has_auto(self) -> bool:
+        """Whether auto changeover is enabled, in the thermostat's installer
+        settings. Only then does it have an auto mode."""
+        return (str(self._data.get('Installer_Setting_06')) == '1'
+                and str(self._data.get('Installer_Setting_03')) != UNKNOWN_SYSTEM)
+
+    @property
+    def has_emergency_heat(self) -> bool:
+        """Whether the thermostat has an emergency heat mode."""
+        return str(self._data.get('Installer_Setting_03')) in EMERGENCY_HEAT_SYSTEMS
+
+    @property
+    def setpoint_gap(self) -> int | None:
+        """How far cool setpoints must be above heat ones, in degrees of the
+        thermostat's own unit, or None if they needn't be.
+
+        This applies in every mode once auto changeover is enabled, and to the
+        schedule. The manual says the thermostat moves the other setpoint if one
+        is set too close. The app moves it itself.
+        """
+        if not self.has_auto:
+            return None
+        gap = str(self._data.get('Installer_Setting_07') or '')
+        return int(gap) if gap.isdecimal() else 0
 
     @property
     def schedule_period(self):
@@ -587,7 +627,10 @@ class BluelinkClient:
         return self._set_device_attribute(device, "User_Setting_03", FAN_MODE_TO_VALUE[mode])
 
     def set_system_mode(self, device, mode: str):
-        """Set the heat/cool mode to 'off', 'heat', or 'cool'.
+        """Set the mode to 'off', 'heat', 'cool', 'emergency_heat' or 'auto'.
+
+        The last two are only on some thermostats: see has_emergency_heat and
+        has_auto. They are from the app's code, and haven't been tried live.
 
         Confirmed live (captured setstateattr requests + readback) that
         this writes User_Setting_02. Unlike set_fan_mode, writes here were
@@ -635,6 +678,15 @@ class BluelinkClient:
                     f"Setpoint not sent: the temperature unit of {device} is unknown"))
         key = ThermostatStatus.setpoint_key(mode)
         return self._set_device_attribute(device, key, scale.encode(degrees))
+
+    def set_setpoints(self, device, scale: TemperatureScale, heat: float = None,
+                      cool: float = None):
+        """Set one or both setpoints, in the thermostat's own unit. The app
+        always sends both, in one request like this."""
+        setpoints = {"heat": heat, "cool": cool}
+        return self._set_device_attributes(device, {
+            ThermostatStatus.setpoint_key(mode): scale.encode(degrees)
+            for mode, degrees in setpoints.items() if degrees is not None})
 
     def set_hold(self, device, active: bool):
         """Engage or release Permanent Hold.

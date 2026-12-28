@@ -19,6 +19,7 @@ PLATFORMS = [
     Platform.CALENDAR,
     Platform.CLIMATE,
     Platform.SENSOR,
+    Platform.SWITCH,
 ]
 
 

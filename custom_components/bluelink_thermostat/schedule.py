@@ -70,7 +70,8 @@ def _validate(
 ) -> None:
     """Raise if the thermostat might not accept a day's schedule.
 
-    Cool may be below heat: the thermostat accepts that from the app.
+    Cool may be below heat, unless auto changeover is enabled: the thermostat
+    accepts that from the app.
     """
     ordered = [periods[name] for name in SCHEDULE_PERIODS]
     if any(a.time >= b.time for a, b in pairwise(ordered)):
@@ -122,8 +123,16 @@ def async_request_schedule(
 
     current = current_schedule(coordinator, uuid)
     changed = {n: new for n, new in days.items() if new != current[n]}
-    for new in changed.values():
+    gap = status.setpoint_gap
+    for n, new in changed.items():
         _validate(new, scale, limits)
+        # The thermostat would move one that is too close, undoing the edit. Any
+        # that were already like that are its own business.
+        if gap is not None and any(
+            period.cool - period.heat < gap and period != current[n][name]
+            for name, period in new.items()
+        ):
+            raise _invalid("setpoint_gap", gap=str(gap), unit=scale.unit)
     if not changed:
         return
 

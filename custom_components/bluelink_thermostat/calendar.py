@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .BluelinkClient import SchedulePeriod
+from .BluelinkClient import AUTO_MODES, EMERGENCY_HEAT, SchedulePeriod
 from .coordinator import BluelinkConfigEntry, BluelinkCoordinator
 from .entity import BluelinkEntity, async_add_per_thermostat
 
@@ -93,12 +93,18 @@ class BluelinkScheduleCalendar(BluelinkEntity, CalendarEntity):
         ]
 
     def _summary(self, name: str, period: SchedulePeriod) -> str:
-        """Return the period's name, and its setpoint in the current mode."""
+        """Return the period's name, and its setpoints in the current mode."""
         status = self.thermostat.status
-        setpoint = {"heat": period.heat, "cool": period.cool}.get(status.system_mode)
-        if setpoint is None:
+        mode = status.system_mode
+        shown = []
+        if mode in ("heat", EMERGENCY_HEAT, *AUTO_MODES):
+            shown.append(("heat", period.heat))
+        if mode in ("cool", *AUTO_MODES):
+            shown.append(("cool", period.cool))
+        if not shown or any(setpoint is None for _, setpoint in shown):
             return name.capitalize()
-        return f"{name.capitalize()}: {status.system_mode} {setpoint:g} {status.unit}"
+        setpoints = ", ".join(f"{kind} {setpoint:g}" for kind, setpoint in shown)
+        return f"{name.capitalize()}: {setpoints} {status.unit}"
 
     def _setpoints(self, period: SchedulePeriod) -> str | None:
         """Return both of the period's setpoints."""

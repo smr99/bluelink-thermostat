@@ -76,12 +76,18 @@ def test_system_mode_from_user_setting_02():
     assert system_mode_from_user_setting_02("2") == "cool"
 
 
+@pytest.mark.parametrize("value, mode", [("3", "emergency_heat"), ("4", "auto_heat"), ("5", "auto_cool")])
+def test_system_modes_from_the_apps_code(value, mode):
+    assert system_mode_from_user_setting_02(value) == mode
+
+
 def test_system_mode_from_user_setting_02_unknown_value_passes_through():
-    assert system_mode_from_user_setting_02("3") == "3"
+    assert system_mode_from_user_setting_02("6") == "6"
 
 
-def test_system_mode_to_value_is_the_inverse_mapping():
-    assert SYSTEM_MODE_TO_VALUE == {"off": 0, "heat": 1, "cool": 2}
+def test_system_modes_that_can_be_sent():
+    # The app only sends 4 for auto, never 5.
+    assert SYSTEM_MODE_TO_VALUE == {"off": 0, "heat": 1, "cool": 2, "emergency_heat": 3, "auto": 4}
 
 
 def test_hold_active_from_status_04():
@@ -629,3 +635,31 @@ def test_schedule_without_a_known_unit_has_only_times():
 ])
 def test_humidity(raw, humidity):
     assert ThermostatStatus(raw).humidity == humidity
+
+
+@pytest.mark.parametrize("system, auto, has_auto, has_emergency_heat", [
+    ("1", "0", False, False), ("1", "1", True, False), ("2", "1", True, False),
+    ("3", "0", False, False), ("4", "0", False, True), ("5", "1", True, True),
+    ("6", "1", False, False), ("7", "1", True, False), (None, None, False, False),
+])
+def test_which_modes_there_are(system, auto, has_auto, has_emergency_heat):
+    status = ThermostatStatus({
+        k: v for k, v in {"Installer_Setting_03": system, "Installer_Setting_06": auto,
+                          "Installer_Setting_07": "3"}.items() if v})
+    assert (status.has_auto, status.has_emergency_heat) == (has_auto, has_emergency_heat)
+    assert status.setpoint_gap == (3 if has_auto else None)
+
+
+@pytest.mark.parametrize("gap", [None, "", "?"])
+def test_unknown_setpoint_gap_is_none_needed(gap):
+    assert ThermostatStatus({"Installer_Setting_06": "1", "Installer_Setting_07": gap}).setpoint_gap == 0
+
+
+@pytest.mark.parametrize("mode, compressor", [
+    ("1", "heating"), ("3", "heating"), ("4", "heating"), ("2", "cooling"), ("5", "cooling")])
+def test_heat_pump_activity(mode, compressor):
+    def activity(flags):
+        return ThermostatStatus({"Status_07": flags, "User_Setting_02": mode}).activity
+    assert activity("100010000") == compressor
+    assert activity("001010000") == "heating"  # Auxiliary or emergency heat
+    assert activity("101010000") == "heating"

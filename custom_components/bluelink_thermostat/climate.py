@@ -5,6 +5,8 @@ from typing import Any
 
 from homeassistant.components.climate import (
     ATTR_HVAC_MODE,
+    ATTR_TARGET_TEMP_HIGH,
+    ATTR_TARGET_TEMP_LOW,
     ClimateEntity,
     ClimateEntityFeature,
     HVACAction,
@@ -16,19 +18,49 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 
-from .BluelinkClient import FAHRENHEIT, FAN_MODE_TO_VALUE, ThermostatStatus
+from .BluelinkClient import (
+    EMERGENCY_HEAT,
+    FAHRENHEIT,
+    FAN_MODE_TO_VALUE,
+    ThermostatStatus,
+)
 from .const import DOMAIN, PRESET_HOLD, PRESET_OVERRIDE, PRESET_SCHEDULE
 from .coordinator import BluelinkConfigEntry, BluelinkCoordinator
 from .entity import BluelinkEntity, async_add_per_thermostat
 from .preset import async_request_preset, current_preset
 from .schedule import async_edit_period
-from .setpoint import HVAC_MODES, MODE, SETPOINTS, current_mode, current_setpoint
+from .setpoint import (
+    async_request_mode,
+    async_request_setpoints,
+    current_mode,
+    current_setpoint,
+)
 from .writer import Change
 
 PARALLEL_UPDATES = 0
 
 FAN = "fan"
 LAST_MODE = "last_mode"
+
+# By the client's names for them. Emergency heat has its own switch.
+HVAC_MODES = {
+    "off": HVACMode.OFF,
+    "heat": HVACMode.HEAT,
+    "cool": HVACMode.COOL,
+    EMERGENCY_HEAT: HVACMode.HEAT,
+    "auto": HVACMode.HEAT_COOL,  # As requested. These two are as reported.
+    "auto_heat": HVACMode.HEAT_COOL,
+    "auto_cool": HVACMode.HEAT_COOL,
+}
+MODES_ON = (HVACMode.HEAT, HVACMode.COOL, HVACMode.HEAT_COOL)
+
+
+def _invalid(key: str, **placeholders: str) -> ServiceValidationError:
+    return ServiceValidationError(
+        translation_domain=DOMAIN,
+        translation_key=key,
+        translation_placeholders=placeholders,
+    )
 
 
 async def async_setup_entry(
@@ -46,7 +78,6 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
     _attr_name = None
     _attr_translation_key = "thermostat"
     _attr_precision = PRECISION_TENTHS
-    _attr_hvac_modes = HVAC_MODES
     _attr_fan_modes = list(FAN_MODE_TO_VALUE)
     _attr_preset_modes = [PRESET_SCHEDULE, PRESET_HOLD, PRESET_OVERRIDE]
 
@@ -63,7 +94,7 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
         await super().async_added_to_hass()
         if (stored := await self.async_get_last_extra_data()) is not None:
             mode = stored.as_dict().get(LAST_MODE)
-            if mode in SETPOINTS:
+            if mode in MODES_ON:
                 self._last_mode = HVACMode(mode)
         self._remember_mode()
 
@@ -79,7 +110,7 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
         super()._handle_coordinator_update()
 
     def _remember_mode(self) -> None:
-        if self.available and (mode := self.hvac_mode) in SETPOINTS:
+        if self.available and (mode := self.hvac_mode) in MODES_ON:
             self._last_mode = mode
 
     @property
@@ -102,7 +133,17 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
         )
         if self._status.scale:  # Otherwise how it stores them is unknown
             features |= ClimateEntityFeature.TARGET_TEMPERATURE
+            if HVACMode.HEAT_COOL in self.hvac_modes:
+                features |= ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
         return features
+
+    @property
+    def hvac_modes(self) -> list[HVACMode]:
+        """Return the modes that the thermostat has."""
+        modes = [HVACMode.OFF, HVACMode.HEAT, HVACMode.COOL]
+        if self._status.has_auto or self.hvac_mode == HVACMode.HEAT_COOL:
+            modes.append(HVACMode.HEAT_COOL)
+        return modes
 
     @property
     def native_temperature_unit(self) -> str:
@@ -141,7 +182,7 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
     @property
     def hvac_mode(self) -> HVACMode | None:
         """Return the system mode."""
-        return current_mode(self.coordinator, self._uuid)
+        return HVAC_MODES.get(current_mode(self.coordinator, self._uuid))
 
     @property
     def hvac_action(self) -> HVACAction | None:
@@ -153,8 +194,24 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
 
     @property
     def native_target_temperature(self) -> float | None:
-        """Return the setpoint for the current mode."""
-        return current_setpoint(self.coordinator, self._uuid)
+        """Return the setpoint, in the modes that have only one."""
+        if self.hvac_mode not in (HVACMode.HEAT, HVACMode.COOL):
+            return None
+        return current_setpoint(self.coordinator, self._uuid, self.hvac_mode.value)
+
+    @property
+    def native_target_temperature_low(self) -> float | None:
+        """Return the heat setpoint, in the mode that has both."""
+        if self.hvac_mode != HVACMode.HEAT_COOL:
+            return None
+        return current_setpoint(self.coordinator, self._uuid, "heat")
+
+    @property
+    def native_target_temperature_high(self) -> float | None:
+        """Return the cool setpoint, in the mode that has both."""
+        if self.hvac_mode != HVACMode.HEAT_COOL:
+            return None
+        return current_setpoint(self.coordinator, self._uuid, "cool")
 
     @property
     def fan_mode(self) -> str | None:
@@ -173,21 +230,18 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Change the system mode."""
-        mode = hvac_mode.value
-        device = self.thermostat.device
-        self._writer.async_request(
-            Change(
-                MODE,
-                mode,
-                f"mode to {mode}",
-                lambda: self.coordinator.client.set_system_mode(device, mode),
-                lambda status: status.system_mode == mode,
-            )
+        async_request_mode(
+            self.coordinator,
+            self._uuid,
+            "auto" if hvac_mode == HVACMode.HEAT_COOL else hvac_mode.value,
         )
 
     async def async_turn_on(self) -> None:
         """Turn on in the last mode used. By default this would always heat."""
-        await self.async_set_hvac_mode(self._last_mode)
+        mode = self._last_mode
+        if mode not in self.hvac_modes:
+            mode = HVACMode.HEAT  # Auto was disabled meanwhile
+        await self.async_set_hvac_mode(mode)
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         """Change the fan mode."""
@@ -203,48 +257,64 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
         )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Change the setpoint, and optionally the mode first."""
+        """Change the setpoint, or both, and optionally the mode first."""
         mode = kwargs.get(ATTR_HVAC_MODE) or self.hvac_mode
-        if mode not in (HVACMode.HEAT, HVACMode.COOL):
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="no_setpoint_when_off"
-            )
-        mode = HVACMode(mode).value
-        scale = self._status.scale
-        degrees = scale.decode(scale.encode(kwargs[ATTR_TEMPERATURE]))
-        # Home Assistant has only checked it against the current mode's limits.
-        limits = self._status.setpoint_limits(mode)
-        if limits and not limits[0] <= degrees <= limits[1]:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="setpoint_limits",
-                translation_placeholders={
-                    "mode": mode.capitalize(),
-                    "low": f"{limits[0]:g}",
-                    "high": f"{limits[1]:g}",
-                    "unit": scale.unit,
-                },
-            )
+        if mode not in MODES_ON:
+            raise _invalid("no_setpoint_when_off")
+        if mode == HVACMode.HEAT_COOL:
+            given = {
+                "heat": kwargs.get(ATTR_TARGET_TEMP_LOW),
+                "cool": kwargs.get(ATTR_TARGET_TEMP_HIGH),
+            }
+        else:
+            given = {HVACMode(mode).value: kwargs.get(ATTR_TEMPERATURE)}
+        if None in given.values():
+            raise _invalid("wrong_setpoints_for_mode")
+
+        status = self._status
+        scale = status.scale
+        # As the thermostat will store them.
+        wanted = {
+            kind: scale.decode(scale.encode(degrees)) for kind, degrees in given.items()
+        }
+        if (gap := status.setpoint_gap) is not None:
+            if len(wanted) == 1:
+                wanted |= self._moved_out_of_the_way(gap, **wanted)
+            elif wanted["cool"] - wanted["heat"] < gap:
+                raise _invalid("setpoint_gap", gap=str(gap), unit=scale.unit)
+        # Home Assistant has only checked them against the current mode's limits.
+        for kind, degrees in wanted.items():
+            limits = status.setpoint_limits(kind)
+            if limits and not limits[0] <= degrees <= limits[1]:
+                raise _invalid(
+                    "setpoint_limits",
+                    mode=kind.capitalize(),
+                    low=f"{limits[0]:g}",
+                    high=f"{limits[1]:g}",
+                    unit=scale.unit,
+                )
+
         if mode != self.hvac_mode:
             await self.async_set_hvac_mode(HVACMode(mode))
+        async_request_setpoints(self.coordinator, self._uuid, **wanted)
 
-        device = self.thermostat.device
-        self._writer.async_request(
-            Change(
-                SETPOINTS[HVACMode(mode)],
-                (degrees, scale),
-                f"{mode} setpoint to {degrees:g} {scale.unit}",
-                lambda: self.coordinator.client.set_setpoint(
-                    device, degrees, mode, scale
-                ),
-                lambda status: (
-                    status.scale == scale and status.setpoint_for_mode(mode) == degrees
-                ),
-                after=MODE,
-                # The same number would mean something else in another unit.
-                conflicts=lambda status: status.scale != scale,
-            )
-        )
+    def _moved_out_of_the_way(
+        self, gap: int, heat: float | None = None, cool: float | None = None
+    ) -> dict[str, float]:
+        """Return the other setpoint if the new one is too close to it.
+
+        It isn't shown, as it isn't for the current mode. So move it, as the app
+        and the thermostat itself do, instead of refusing.
+        """
+        if heat is not None:
+            other = current_setpoint(self.coordinator, self._uuid, "cool")
+            if other is not None and other - heat < gap:
+                return {"cool": heat + gap}
+        if cool is not None:
+            other = current_setpoint(self.coordinator, self._uuid, "heat")
+            if other is not None and cool - other < gap:
+                return {"heat": cool - gap}
+        return {}
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Follow the schedule, or engage a hold or override."""
