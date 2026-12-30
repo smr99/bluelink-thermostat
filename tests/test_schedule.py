@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 import re
+import time
 
 import pytest
 import voluptuous as vol
@@ -12,7 +13,7 @@ import yaml
 from homeassistant.components.persistent_notification import (
     _async_get_or_create_notifications as notifications,
 )
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.bluelink_thermostat import schedule, writer
 from custom_components.bluelink_thermostat.BluelinkClient import (
@@ -52,17 +53,19 @@ async def reports(sim, monkeypatch):
     task.cancel()
 
 
-def request(entry, days, period, **change):
-    """Change one period on some days, as the action will."""
+async def request(entry, days, period, **change):
+    """Change one period on some days, as the action does. Returns how long that took."""
+    start = time.monotonic()
     coordinator = entry.runtime_data
     current = current_schedule(coordinator, UUID)
-    async_request_schedule(coordinator, UUID, {
+    await async_request_schedule(coordinator, UUID, {
         n: current[n] | {period: current[n][period]._replace(**change)} for n in days})
+    return (time.monotonic() - start) / SCALE
 
 
 async def test_weekday_edit_matches_the_app(hass, entry, sim):
     # As captured from the app, less the spaces it put after edited times.
-    request(entry, WEEKDAYS, "morning", time="07:10")
+    await request(entry, WEEKDAYS, "morning", time="07:10")
     assert current_schedule(entry.runtime_data, UUID)[1]["morning"].time == "07:10"
     await settle(hass, entry)
     assert bodies(sim) == [{f"PGM_0{n}": MORNING_0710 for n in WEEKDAYS} | {"PGM_08": "1111100"}]
@@ -76,7 +79,7 @@ async def test_weekday_setpoint_edit_matches_the_app(hass, entry, sim):
     after = "07104000800380180040022003400710500080046018005002200560"
     sim.state.update({f"PGM_0{n}": before for n in WEEKDAYS})
     await entry.runtime_data.async_refresh()
-    request(entry, WEEKDAYS, "day", heat=19.0)
+    await request(entry, WEEKDAYS, "day", heat=19.0)
     await settle(hass, entry)
     assert bodies(sim) == [{f"PGM_0{n}": after for n in WEEKDAYS} | {"PGM_08": "1111100"}]
 
@@ -86,30 +89,30 @@ async def test_weekend_edit_with_cool_below_heat_matches_the_app(hass, entry, si
     after = "07004000800400180040022103200700500080046018003802210560"
     sim.state.update({f"PGM_0{n}": before for n in (6, 7)})
     await entry.runtime_data.async_refresh()
-    request(entry, [6, 7], "evening", cool=19.0)
+    await request(entry, [6, 7], "evening", cool=19.0)
     await settle(hass, entry)
     assert bodies(sim) == [{"PGM_06": after, "PGM_07": after, "PGM_08": "0000011"}]
 
 
 async def test_only_days_that_differ_are_sent(hass, entry, sim):
-    request(entry, [3], "morning", time="07:10")
+    await request(entry, [3], "morning", time="07:10")
     await settle(hass, entry)
-    request(entry, [3, 7], "morning", time="07:10")
+    await request(entry, [3, 7], "morning", time="07:10")
     await settle(hass, entry)
     assert bodies(sim) == [
         {"PGM_03": MORNING_0710, "PGM_08": "0010000"},
         {"PGM_07": MORNING_0710, "PGM_08": "0000001"},
     ]
-    request(entry, [3, 7], "morning", time="07:10")
+    await request(entry, [3, 7], "morning", time="07:10")
     assert await settle(hass, entry) < 1
     assert len(sim.writes) == 2
 
 
 async def test_second_edit_keeps_the_pending_one(hass, entry, sim):
     sim.plan = ["drop", "apply"]
-    request(entry, [1, 2], "morning", time="07:10")
+    await request(entry, [1, 2], "morning", time="07:10")
     await asyncio.sleep(SCALE)
-    request(entry, [2, 3], "evening", heat=21.0)
+    await request(entry, [2, 3], "evening", heat=21.0)
     await settle(hass, entry)
     days = current_schedule(entry.runtime_data, UUID)
     assert [(days[n]["morning"].time, days[n]["evening"].heat) for n in (1, 2, 3)] == [
@@ -118,10 +121,10 @@ async def test_second_edit_keeps_the_pending_one(hass, entry, sim):
 
 
 async def test_replaced_edit_landing_late_is_not_a_conflict(hass, entry, sim):
-    sim.plan = [5, "drop", "apply"]
-    request(entry, [1], "morning", time="07:10")
+    sim.plan = [8, "drop", "apply"]
+    await request(entry, [1], "morning", time="07:10")
     await asyncio.sleep(SCALE)
-    request(entry, [1], "morning", time="07:20")
+    await request(entry, [1], "morning", time="07:20")
     await settle(hass, entry)
     assert DaySchedule(sim.state["PGM_01"], HALF_C).periods["morning"].time == "07:20"
     assert not notifications(hass)
@@ -130,7 +133,7 @@ async def test_replaced_edit_landing_late_is_not_a_conflict(hass, entry, sim):
 async def test_partly_applied_edit_is_resent(hass, entry, sim):
     # Seen live: after a Mon-Fri edit in the app, only Wed-Fri had changed.
     sim.plan = ["drop", "apply"]
-    request(entry, WEEKDAYS, "morning", time="07:10")
+    await request(entry, WEEKDAYS, "morning", time="07:10")
     await asyncio.sleep(3 * SCALE)
     sim.apply({f"PGM_0{n}": MORNING_0710 for n in (3, 4, 5)} | {"PGM_08": "0011100"})
     await settle(hass, entry)
@@ -142,8 +145,8 @@ async def test_partly_applied_edit_is_resent(hass, entry, sim):
 async def test_change_made_elsewhere_is_not_overwritten(hass, entry, sim):
     sim.plan = ["drop"]
     elsewhere = ORIGINAL.replace("0700", "0650")
-    request(entry, [1, 2], "morning", time="07:10")
-    await asyncio.sleep(3 * SCALE)
+    await request(entry, [1, 2], "morning", time="07:10")
+    await asyncio.sleep(SCALE)
     sim.apply({"PGM_02": elsewhere, "PGM_08": "0100000"})
     assert await settle(hass, entry) < 10
     await asyncio.sleep(15 * SCALE)
@@ -153,10 +156,44 @@ async def test_change_made_elsewhere_is_not_overwritten(hass, entry, sim):
     assert "schedule for Mon, Tue, because it was changed elsewhere" in note["message"]
 
 
+async def test_edit_fails_if_home_assistant_was_behind(hass, entry, sim):
+    # Changed elsewhere just before, which the first check finds out.
+    sim.plan = ["drop"]
+    elsewhere = ORIGINAL.replace("0700", "0650")
+    sim.apply({"PGM_02": elsewhere, "PGM_08": "0100000"})
+    with pytest.raises(HomeAssistantError) as error:
+        await request(entry, [1, 2], "morning", time="07:10")
+    assert str(error.value) == (
+        "The setting was changed elsewhere meanwhile, so Home Assistant stopped this change "
+        "to Hallway: schedule for Mon, Tue. Check it and try again")
+    assert current_schedule(entry.runtime_data, UUID)[2]["morning"].time == "06:50"
+    await asyncio.sleep(15 * SCALE)
+    assert len(sim.writes) == 1
+    assert not notifications(hass)
+
+
+async def test_refused_edit_leaves_the_earlier_one(hass, entry, sim):
+    # An edit includes any that is still pending, but refusing it only undoes the new part.
+    await request(entry, [1], "morning", time="07:10")
+    await asyncio.sleep(3 * SCALE)
+    writer_ = entry.runtime_data.writer(UUID)
+    assert writer_.progress("schedule") == "checking"
+    sim.fail_writes = 404
+    with pytest.raises(HomeAssistantError, match="refused .* schedule for Mon, Tue"):
+        await request(entry, [2], "morning", time="07:20")
+    sim.fail_writes = None
+    days = current_schedule(entry.runtime_data, UUID)
+    assert [days[n]["morning"].time for n in (1, 2)] == ["07:10", "07:00"]
+    assert writer_.progress("schedule") == "checking"
+    await settle(hass, entry)
+    assert bodies(sim) == [{"PGM_01": MORNING_0710, "PGM_08": "1000000"}]
+    assert not notifications(hass)
+
+
 async def test_idle_thermostat_gets_all_days_at_check_in(hass, entry, sim):
     sim.plan = ["checkin"]
     sim.check_in_after(30)
-    request(entry, range(1, 8), "night", cool=27.0)
+    await request(entry, range(1, 8), "night", cool=27.0)
     assert await settle(hass, entry) <= 45 + HOLD
     assert {sim.state[f"PGM_0{n}"][-3:] for n in range(1, 8)} == {"540"}
 
@@ -171,7 +208,7 @@ async def test_idle_thermostat_gets_all_days_at_check_in(hass, entry, sim):
 ])
 async def test_invalid_edit_is_refused(hass, entry, sim, period, change, key):
     with pytest.raises(ServiceValidationError) as error:
-        request(entry, [1], period, **change)
+        await request(entry, [1], period, **change)
     assert error.value.translation_key == key
     assert not entry.runtime_data.writer(UUID)._pending
 
@@ -182,7 +219,7 @@ async def test_schedule_not_editable(hass, entry, sim, state):
     sim.state.update(state)
     await entry.runtime_data.async_refresh()
     with pytest.raises(ServiceValidationError) as error:
-        request(entry, [1], "morning", time="07:10")
+        await request(entry, [1], "morning", time="07:10")
     assert error.value.translation_key == "schedule_not_editable"
 
 
@@ -196,15 +233,15 @@ async def test_client_refuses_nonsense(entry, sim, days):
 
 
 async def test_edit_is_confirmed_only_after_holding(hass, entry, sim):
-    request(entry, [3], "night", time="22:10")
-    assert HOLD <= await settle(hass, entry) <= HOLD + 12
+    took = await request(entry, [3], "night", time="22:10")
+    assert HOLD <= took + await settle(hass, entry) <= HOLD + 12
     assert len(sim.writes) == 1  # Not resent while it holds
 
 
 async def test_edit_that_is_undone_is_sent_again(hass, entry, sim):
     # Seen live: confirmed after 2 seconds, and undone within 4 minutes.
     sim.plan = ["undone", "apply"]
-    request(entry, [3], "night", time="22:10")
+    await request(entry, [3], "night", time="22:10")
     await settle(hass, entry)
     assert len(sim.writes) == 2
     assert DaySchedule(sim.state["PGM_03"], HALF_C).periods["night"].time == "22:10"
@@ -212,10 +249,10 @@ async def test_edit_that_is_undone_is_sent_again(hass, entry, sim):
 
 
 async def test_late_resend_of_earlier_edit_is_corrected(hass, entry, sim):
-    request(entry, [3], "night", time="22:10")
+    await request(entry, [3], "night", time="22:10")
     await settle(hass, entry)
     edited = sim.state["PGM_03"]
-    request(entry, [3], "night", time="22:00")
+    await request(entry, [3], "night", time="22:00")
     await asyncio.sleep(10 * SCALE)
     assert sim.state["PGM_03"] == ORIGINAL
     sim.apply({"PGM_03": edited, "PGM_08": "0010000"})
@@ -227,16 +264,16 @@ async def test_late_resend_of_earlier_edit_is_corrected(hass, entry, sim):
 
 async def test_edit_that_is_always_undone_is_given_up_on(hass, entry, sim):
     sim.plan = ["undone"]
-    request(entry, [3], "night", time="22:10")
-    assert 145 <= await settle(hass, entry) <= 165
+    took = await request(entry, [3], "night", time="22:10")
+    assert 145 <= took + await settle(hass, entry) <= 165
     assert len(sim.writes) > 3
     assert len(notifications(hass)) == 1
 
 
 async def test_edit_never_reported_by_the_thermostat_is_not_confirmed(hass, entry, sim, reports):
     reports.cancel()
-    request(entry, [3], "night", time="22:10")
-    assert 145 <= await settle(hass, entry) <= 165
+    took = await request(entry, [3], "night", time="22:10")
+    assert 145 <= took + await settle(hass, entry) <= 165
     assert len(sim.writes) == 1
     await entry.runtime_data.async_refresh()
     assert len(notifications(hass)) == 1  # Showing the new value isn't enough
@@ -246,7 +283,7 @@ async def test_edit_never_reported_by_the_thermostat_is_not_confirmed(hass, entr
 
 
 async def test_other_settings_are_not_held_up(hass, entry, sim):
-    request(entry, [3], "night", time="22:10")
+    await request(entry, [3], "night", time="22:10")
     await asyncio.sleep(5 * SCALE)
     await hass.services.async_call(
         "climate", "set_fan_mode", {"entity_id": "climate.hallway", "fan_mode": "on"}, blocking=True)

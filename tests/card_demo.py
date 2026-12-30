@@ -10,6 +10,7 @@ simulator can be changed while it runs, for example:
 
     curl localhost:8098/sim -d '{"plan": ["drop"]}'
     curl localhost:8098/sim -d '{"state": {"Status_04": "1"}, "online": false}'
+    curl localhost:8098/sim -d '{"fail_writes": 404}'
 
 To start with a thermostat in Fahrenheit, or one with whole degrees Celsius, add
 fahrenheit or whole after the port.
@@ -49,16 +50,19 @@ PAGE = """<!DOCTYPE html>
   main { max-width: 500px; margin: auto; background: var(--card-background-color); border-radius: 12px; }
 </style>
 <main></main>
+<home-assistant></home-assistant>
 <script type="module">
   import "/card.js";
   const card = document.createElement("bluelink-schedule-card");
   let configured = false;
+  const app = document.querySelector("home-assistant");
+  app.addEventListener("hass-notification", (event) => (app.textContent = event.detail.message));
   async function refresh() {
     const data = await (await fetch("/state")).json();
     card.hass = { ...data, async callService(domain, service, serviceData, target) {
       const response = await fetch("/service", { method: "POST",
         body: JSON.stringify({ domain, service, data: { ...serviceData, ...target } }) });
-      if (!response.ok) throw new Error(await response.text());
+      if (!response.ok) throw await response.json();
       await refresh();
     } };
     if (!configured) {
@@ -81,7 +85,7 @@ async def main(port, kind=None):
         sim.serial = WHOLE_DEGREE_SERIAL
     sim.start()
     BluelinkClient.BASE_URL = sim.url
-    for name in ("CONFIRM_POLL_INTERVAL", "RESEND_INTERVAL", "GIVE_UP_AFTER"):
+    for name in ("CONFIRM_POLL_INTERVAL", "RESEND_INTERVAL", "GIVE_UP_AFTER", "FIRST_REPLY_WAIT"):
         setattr(writer, name, getattr(writer, name) * SCALE)
     writer.HOLD_FOR, writer.HOLD_POLL_INTERVAL, writer.HOLD_GIVE_UP_AFTER = 2, 0.3, 60
 
@@ -119,7 +123,8 @@ async def main(port, kind=None):
             try:
                 await hass.services.async_call(body["domain"], body["service"], body["data"], blocking=True)
             except HomeAssistantError as err:
-                return web.Response(status=400, text=str(err))
+                return web.json_response(
+                    {"message": str(err), "translation_key": err.translation_key}, status=400)
             return web.Response()
 
         async def control(request):
@@ -128,6 +133,7 @@ async def main(port, kind=None):
             if "plan" in body:
                 sim.writes.clear()  # Start from the beginning of the plan
             sim.online = body.get("online", sim.online)
+            sim.fail_writes = body.get("fail_writes", sim.fail_writes)
             sim.state.update(body.get("state", {}))
             await coordinator.async_refresh()
             return web.json_response({"writes": [body for _, body in sim.writes]})

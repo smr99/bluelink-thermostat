@@ -4,14 +4,20 @@ from datetime import datetime, time, timedelta
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .BluelinkClient import AUTO_MODES, EMERGENCY_HEAT, SchedulePeriod
+from .const import DOMAIN
 from .coordinator import BluelinkConfigEntry, BluelinkCoordinator
 from .entity import BluelinkEntity, async_add_per_thermostat
 
 PARALLEL_UPDATES = 0
+
+# Home Assistant doesn't limit what can be asked for, and a century of events would
+# stop everything else for several seconds.
+MAX_DAYS = 366
 
 
 async def async_setup_entry(
@@ -49,7 +55,18 @@ class BluelinkScheduleCalendar(BluelinkEntity, CalendarEntity):
         self, hass: HomeAssistant, start_date: datetime, end_date: datetime
     ) -> list[CalendarEvent]:
         """Return the periods within a time range."""
-        return self._events(start_date, end_date)
+        if end_date - start_date > timedelta(days=MAX_DAYS):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="calendar_range",
+                translation_placeholders={"days": str(MAX_DAYS)},
+            )
+        try:
+            return self._events(start_date, end_date)
+        except OverflowError as err:  # At the start of year 1 or the end of 9999
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="calendar_date"
+            ) from err
 
     def _events(self, start: datetime, end: datetime) -> list[CalendarEvent]:
         """Return the periods that overlap a time range, in order."""

@@ -11,6 +11,7 @@ from custom_components.bluelink_thermostat.BluelinkClient import (
     BluelinkConnectionError,
     BluelinkError,
     BluelinkRateLimitError,
+    BluelinkRefusedError,
     Device,
     TemperatureScale,
 )
@@ -84,6 +85,17 @@ def test_get_auth_token_handles_malformed_json_response():
     token = client.get_auth_token()
 
     assert token is None
+
+
+@pytest.mark.parametrize("reply", [{}, {"key": ""}, {"key": 5}, {"key": {"a": 1}}, [], "key", None])
+def test_login_reply_without_a_token_is_an_error(reply):
+    session = Mock()
+    session.post.return_value = DummyResponse(reply)
+
+    client = BluelinkClient("u", "p", session=session, raise_errors=True)
+    with pytest.raises(BluelinkError):
+        client.login()
+    assert client.auth_token is None
 
 
 def test_login_success_sets_auth_token():
@@ -601,7 +613,7 @@ def test_default_session_retries_post_on_5xx():
 @pytest.mark.parametrize("status_code, error", [
     (400, BluelinkAuthError),
     (401, BluelinkAuthError),
-    (404, BluelinkError),
+    (404, BluelinkRefusedError),
     (429, BluelinkRateLimitError),
     (503, BluelinkConnectionError),
 ])
@@ -621,6 +633,16 @@ def test_rate_limit_error_carries_retry_after():
     with pytest.raises(BluelinkRateLimitError) as caught:
         BluelinkClient("u", "p", session=session, raise_errors=True).load_device_list()
     assert caught.value.retry_after == 42
+
+
+@pytest.mark.parametrize("header", ["", "soon", "-5", "3.5", "\u00b2", "9" * 5000])
+def test_odd_retry_after_is_ignored(header):
+    session = Mock()
+    session.get.return_value = DummyResponse({}, 429, headers={"Retry-After": header})
+
+    with pytest.raises(BluelinkRateLimitError) as caught:
+        BluelinkClient("u", "p", session=session, raise_errors=True).load_device_list()
+    assert caught.value.retry_after is None
 
 
 def test_connection_failure_raises_instead_of_looking_like_no_devices():

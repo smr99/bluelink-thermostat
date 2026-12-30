@@ -22,11 +22,18 @@ from .BluelinkClient import (
     EMERGENCY_HEAT,
     FAHRENHEIT,
     FAN_MODE_TO_VALUE,
+    FAN_PROGRAM,
+    HUMIDITY_LIMITS,
     ThermostatStatus,
 )
 from .const import DOMAIN, PRESET_HOLD, PRESET_OVERRIDE, PRESET_SCHEDULE
 from .coordinator import BluelinkConfigEntry, BluelinkCoordinator
 from .entity import BluelinkEntity, async_add_per_thermostat
+from .humidity import (
+    async_request_humidity,
+    current_humidity_setpoint,
+    humidity_kind,
+)
 from .preset import async_request_preset, current_preset
 from .schedule import async_edit_period
 from .setpoint import (
@@ -63,6 +70,11 @@ def _invalid(key: str, **placeholders: str) -> ServiceValidationError:
     )
 
 
+def _client_mode(hvac_mode: HVACMode) -> str:
+    """Return the client's name for a mode to change to."""
+    return "auto" if hvac_mode == HVACMode.HEAT_COOL else hvac_mode.value
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: BluelinkConfigEntry,
@@ -78,7 +90,6 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
     _attr_name = None
     _attr_translation_key = "thermostat"
     _attr_precision = PRECISION_TENTHS
-    _attr_fan_modes = list(FAN_MODE_TO_VALUE)
     _attr_preset_modes = [PRESET_SCHEDULE, PRESET_HOLD, PRESET_OVERRIDE]
 
     def __init__(self, coordinator: BluelinkCoordinator, uuid: str) -> None:
@@ -119,8 +130,8 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
 
     @property
     def available(self) -> bool:
-        """Return whether the thermostat is online."""
-        return super().available and self.thermostat.online
+        """Return whether the thermostat is online, or was a moment ago."""
+        return super().available and self.thermostat.available
 
     @property
     def supported_features(self) -> ClimateEntityFeature:
@@ -135,6 +146,8 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
             features |= ClimateEntityFeature.TARGET_TEMPERATURE
             if HVACMode.HEAT_COOL in self.hvac_modes:
                 features |= ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
+        if self._status.humidity_controls:
+            features |= ClimateEntityFeature.TARGET_HUMIDITY
         return features
 
     @property
@@ -161,8 +174,6 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
     def native_current_temperature(self) -> float | None:
         """Return the room temperature."""
         status = self._status
-        if "Status_01" not in status.raw:
-            return None
         return (
             status.temperature_f if status.unit == FAHRENHEIT else status.temperature_c
         )
@@ -214,6 +225,42 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
         return current_setpoint(self.coordinator, self._uuid, "cool")
 
     @property
+    def current_humidity(self) -> int | None:
+        """Return the room humidity."""
+        return self._status.humidity
+
+    @property
+    def target_humidity(self) -> int | None:
+        """Return the setpoint to humidify or dehumidify to."""
+        kind = humidity_kind(self.coordinator, self._uuid)
+        if kind is None:
+            return None
+        return current_humidity_setpoint(self.coordinator, self._uuid, kind)
+
+    @property
+    def min_humidity(self) -> int:
+        """Return the lowest humidity setpoint the thermostat accepts."""
+        return self._humidity_limits[0]
+
+    @property
+    def max_humidity(self) -> int:
+        """Return the highest humidity setpoint the thermostat accepts."""
+        return self._humidity_limits[1]
+
+    @property
+    def _humidity_limits(self) -> tuple[int, int]:
+        if kind := humidity_kind(self.coordinator, self._uuid):
+            return HUMIDITY_LIMITS[kind]
+        # The thermostat uses both, and is off
+        return HUMIDITY_LIMITS["humidify"][0], HUMIDITY_LIMITS["dehumidify"][1]
+
+    @property
+    def fan_modes(self) -> list[str]:
+        """Return the fan modes that the thermostat has."""
+        program = self._status.has_fan_program or self.fan_mode == FAN_PROGRAM
+        return [mode for mode in FAN_MODE_TO_VALUE if program or mode != FAN_PROGRAM]
+
+    @property
     def fan_mode(self) -> str | None:
         """Return the fan mode."""
         if pending := self._writer.pending(FAN):
@@ -230,10 +277,8 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Change the system mode."""
-        async_request_mode(
-            self.coordinator,
-            self._uuid,
-            "auto" if hvac_mode == HVACMode.HEAT_COOL else hvac_mode.value,
+        await async_request_mode(
+            self.coordinator, self._uuid, _client_mode(hvac_mode)
         )
 
     async def async_turn_on(self) -> None:
@@ -246,7 +291,7 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         """Change the fan mode."""
         device = self.thermostat.device
-        self._writer.async_request(
+        await self._writer.async_request(
             Change(
                 FAN,
                 fan_mode,
@@ -273,10 +318,14 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
 
         status = self._status
         scale = status.scale
-        # As the thermostat will store them.
-        wanted = {
-            kind: scale.decode(scale.encode(degrees)) for kind, degrees in given.items()
-        }
+        try:
+            # As the thermostat will store them.
+            wanted = {
+                kind: scale.decode(scale.encode(degrees))
+                for kind, degrees in given.items()
+            }
+        except ValueError as err:  # Home Assistant's own check lets NaN through
+            raise _invalid("not_a_setpoint") from err
         if (gap := status.setpoint_gap) is not None:
             if len(wanted) == 1:
                 wanted |= self._moved_out_of_the_way(gap, **wanted)
@@ -294,9 +343,10 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
                     unit=scale.unit,
                 )
 
-        if mode != self.hvac_mode:
-            await self.async_set_hvac_mode(HVACMode(mode))
-        async_request_setpoints(self.coordinator, self._uuid, **wanted)
+        new_mode = _client_mode(HVACMode(mode)) if mode != self.hvac_mode else None
+        await async_request_setpoints(
+            self.coordinator, self._uuid, **wanted, mode=new_mode
+        )
 
     def _moved_out_of_the_way(
         self, gap: int, heat: float | None = None, cool: float | None = None
@@ -316,9 +366,17 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
                 return {"heat": cool - gap}
         return {}
 
+    async def async_set_humidity(self, humidity: int) -> None:
+        """Change the setpoint to humidify or dehumidify to."""
+        # Home Assistant has checked it against the limits
+        kind = humidity_kind(self.coordinator, self._uuid)
+        if kind is None:
+            raise _invalid("no_humidity_when_off")
+        await async_request_humidity(self.coordinator, self._uuid, kind, humidity)
+
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Follow the schedule, or engage a hold or override."""
-        async_request_preset(self.coordinator, self._uuid, preset_mode)
+        await async_request_preset(self.coordinator, self._uuid, preset_mode)
 
     async def async_set_schedule(
         self,
@@ -330,7 +388,7 @@ class BluelinkClimate(BluelinkEntity, ClimateEntity, RestoreEntity):
         based_on: dict[str, Any] | None = None,
     ) -> None:
         """Change one period of the schedule on some days."""
-        async_edit_period(
+        await async_edit_period(
             self.coordinator,
             self._uuid,
             days,

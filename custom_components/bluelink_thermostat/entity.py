@@ -21,25 +21,24 @@ class BluelinkEntity(CoordinatorEntity[BluelinkCoordinator]):
         super().__init__(coordinator)
         self._uuid = uuid
         device = self.thermostat.device
-        product = device.raw.get("product") or {}
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, uuid)},
             name=device.name,
-            manufacturer=(product.get("vendor") or {}).get("name") or "Braeburn",
-            model=product.get("name"),
+            manufacturer=device.manufacturer or "Braeburn",
+            model=device.model,
             serial_number=device.serial_number or None,
             sw_version=device.firmware_version or None,
         )
 
     @property
     def thermostat(self) -> Thermostat:
-        """Return the thermostat's latest state."""
+        """Return the thermostat's latest known state."""
         return self.coordinator.data[self._uuid]
 
     @property
     def available(self) -> bool:
         """Return whether the thermostat is still on the account."""
-        return super().available and self._uuid in self.coordinator.data
+        return super().available and self.thermostat.on_account
 
 
 @callback

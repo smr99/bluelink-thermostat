@@ -78,8 +78,8 @@ class BluelinkEmergencyHeatSwitch(BluelinkEntity, SwitchEntity, RestoreEntity):
 
     @property
     def available(self) -> bool:
-        """Return whether the thermostat is online."""
-        return super().available and self.thermostat.online
+        """Return whether the thermostat is online, or was a moment ago."""
+        return super().available and self.thermostat.available
 
     @property
     def is_on(self) -> bool:
@@ -88,7 +88,7 @@ class BluelinkEmergencyHeatSwitch(BluelinkEntity, SwitchEntity, RestoreEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Change to emergency heat."""
-        async_request_mode(self.coordinator, self._uuid, EMERGENCY_HEAT)
+        await async_request_mode(self.coordinator, self._uuid, EMERGENCY_HEAT)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Go back to the previous mode."""
@@ -97,4 +97,4 @@ class BluelinkEmergencyHeatSwitch(BluelinkEntity, SwitchEntity, RestoreEntity):
         mode = self._previous
         if mode == "auto" and not self.thermostat.status.has_auto:
             mode = "heat"  # Auto was disabled meanwhile
-        async_request_mode(self.coordinator, self._uuid, mode)
+        await async_request_mode(self.coordinator, self._uuid, mode)

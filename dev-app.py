@@ -15,6 +15,10 @@ from custom_components.bluelink_thermostat import BluelinkClient
 # widgets or calling self.after() themselves.
 UI_QUEUE_POLL_MS = 100
 
+# The log has a login token and private details of the thermostats, so if this
+# creates it, only this user can read it.
+os.umask(0o077)
+
 # Everything shown in the GUI log pane is also written here, plus any
 # warnings/exceptions logged by BluelinkClient (e.g. failed requests,
 # conversion errors) that would otherwise only go to the GUI or nowhere.
@@ -368,7 +372,12 @@ class ThreePaneApp(tk.Tk):
         self.log_message(f"Setting setpoint to {degrees} degrees...")
 
         def worker():
-            status = self.client.set_setpoint(device, degrees)
+            try:
+                status = self.client.set_setpoint(device, degrees)
+            except ValueError as e:
+                message = f"Setpoint not sent. {e}"
+                self._ui_queue.put(lambda: self.log_message(message))
+                return
             self._ui_queue.put(lambda: self._show_set_result(f"Set setpoint to {degrees} degrees", status))
         threading.Thread(target=worker, daemon=True).start()
 

@@ -42,7 +42,7 @@ async def async_get_config_entry_diagnostics(
             async_redact_data(
                 {
                     # Kept because "name" is redacted from the product too.
-                    "model": (thermostat.device.raw.get("product") or {}).get("name"),
+                    "model": thermostat.device.model,
                     "device": thermostat.device.raw,
                     # Can be newer than the copy in the device record.
                     "status": thermostat.status.raw,

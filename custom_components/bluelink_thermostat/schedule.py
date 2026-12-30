@@ -105,8 +105,7 @@ def current_schedule(
     return days
 
 
-@callback
-def async_request_schedule(
+async def async_request_schedule(
     coordinator: BluelinkCoordinator, uuid: str, days: dict[int, DayPeriods]
 ) -> None:
     """Replace the schedule of some days, sending only those that differ.
@@ -149,7 +148,7 @@ def async_request_schedule(
 
     encoded = {n: DaySchedule.from_periods(new, scale) for n, new in edit.days.items()}
     names = ", ".join(WEEKDAYS[n - 1].capitalize() for n in sorted(edit.days))
-    writer.async_request(
+    await writer.async_request(
         Change(
             SCHEDULE,
             edit,
@@ -174,8 +173,7 @@ def schedule_attributes(days: dict[int, DayPeriods]) -> dict[str, Any]:
     }
 
 
-@callback
-def async_edit_period(
+async def async_edit_period(
     coordinator: BluelinkCoordinator,
     uuid: str,
     days: list[str],
@@ -210,7 +208,7 @@ def async_edit_period(
     if based_on and any(shown.get(day) != was for day, was in based_on.items()):
         raise _invalid("schedule_changed")
 
-    async_request_schedule(
+    await async_request_schedule(
         coordinator,
         uuid,
         {

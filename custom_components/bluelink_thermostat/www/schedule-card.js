@@ -397,6 +397,7 @@ class BluelinkScheduleCard extends HTMLElement {
       );
     });
     edit.save.disabled = edit.saving || !filled || !differs;
+    edit.save.textContent = edit.saving ? "Saving…" : "Save";
     this._update();
   }
 
@@ -431,13 +432,20 @@ class BluelinkScheduleCard extends HTMLElement {
         false
       );
     } catch (error) {
+      const message = error?.message || "The change couldn't be saved.";
       edit.saving = false;
-      if (this._edit !== edit) return;
-      edit.error.textContent = error?.message || "The change couldn't be saved.";
+      if (this._edit !== edit) {
+        // The editor was closed meanwhile, so show it like Home Assistant's own errors.
+        document
+          .querySelector("home-assistant")
+          ?.dispatchEvent(new CustomEvent("hass-notification", { detail: { message } }));
+        return;
+      }
+      edit.error.textContent = message;
       edit.error.hidden = false;
-      // The week above now shows any change that caused this, so saving
-      // again means that it has been seen.
-      edit.before = this._snapshot();
+      // The week above now shows the change that caused this, so saving again means that
+      // it has been seen. After other errors, it can still show the failed edit instead.
+      if (error?.translation_key === "schedule_changed") edit.before = this._snapshot();
       this._updateEditor();
       return;
     }

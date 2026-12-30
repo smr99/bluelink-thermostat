@@ -1,13 +1,21 @@
 """Setup, login, polling and state, against the simulated cloud."""
 
+import asyncio
+import logging
+from unittest.mock import Mock
+
 import pytest
 
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER, ConfigEntryState
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry, entity_registry
+from homeassistant.helpers.translation import async_get_translations
 
+from custom_components.bluelink_thermostat.BluelinkClient import BluelinkClient
 from custom_components.bluelink_thermostat.const import DOMAIN
+from tests.conftest import SCALE
 from tests.simulator import HALF_DEGREE_SERIAL, PASSWORD, UUID
+from tests.test_writes import call
 
 CLIMATE = "climate.hallway"
 
@@ -61,6 +69,63 @@ async def test_offline_thermostat(hass, entry, sim):
     await entry.runtime_data.async_refresh()
     assert hass.states.get(CLIMATE).state == "unavailable"
     assert hass.states.get(online_id(hass)).state == "off"
+
+
+OFFLINE = "Hallway is unavailable: BlueLink reports it as offline"
+GONE = "Hallway is unavailable: it is no longer on the account"
+BACK = "Hallway is back online"
+
+
+@pytest.fixture
+def logged(caplog):
+    """What was logged about the thermostat's availability."""
+    caplog.set_level(logging.INFO)
+    return lambda: [r.getMessage() for r in caplog.records
+                    if r.getMessage() in (OFFLINE, GONE, BACK) and r.levelno == logging.INFO]
+
+
+async def test_going_offline_is_logged_once(hass, entry, sim, logged):
+    for online in (True, False, False, True, True, False):
+        sim.online = online
+        await entry.runtime_data.async_refresh()
+    assert logged() == [OFFLINE, BACK, OFFLINE]
+
+
+async def test_going_offline_during_a_change_is_logged_once(hass, entry, sim, logged):
+    # Then it is a check of this one thermostat that finds out.
+    sim.plan = ["drop"]
+    await call(hass, "set_temperature", temperature=22)
+    for online, expected in ((False, [OFFLINE]), (True, [OFFLINE, BACK])):
+        sim.online = online
+        await asyncio.sleep(5 * SCALE)
+        assert logged() == expected
+        await entry.runtime_data.async_refresh()
+        assert logged() == expected
+
+
+async def test_leaving_the_account_is_logged_once(hass, entry, sim, logged):
+    everything = sim.devices
+    for devices in (list, list, everything):
+        sim.devices = devices
+        await entry.runtime_data.async_refresh()
+    assert logged() == [GONE, BACK]
+
+
+async def test_offline_from_the_start_is_logged_once(hass, sim, logged):
+    sim.online = False
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER},
+        data={"username": "me@example.com", "password": PASSWORD})
+    await hass.async_block_till_done()
+    await result["result"].runtime_data.async_refresh()
+    assert logged() == [OFFLINE]
+
+
+async def test_outage_says_nothing_about_the_thermostat(hass, entry, sim, logged):
+    for status in (503, None):
+        sim.fail_status = status
+        await entry.runtime_data.async_refresh()
+    assert logged() == []
 
 
 async def test_missing_values_are_unknown(hass, entry, sim):
@@ -138,17 +203,76 @@ async def test_changed_password_asks_to_log_in_again(hass, entry, sim):
     assert hass.states.get(CLIMATE).state == "heat"
 
 
-@pytest.mark.parametrize("password, status, error", [
-    ("wrong", None, "invalid_auth"),
+async def is_explained(hass, form):
+    """Whether every field of a form has a label and a description."""
+    texts = await async_get_translations(hass, "en", "config", [DOMAIN])
+    step = f"component.{DOMAIN}.config.step.{form['step_id']}"
+    return all(texts.get(f"{step}.{kind}.{field}")
+               for kind in ("data", "data_description") for field in form["data_schema"].schema)
+
+
+async def test_login(hass, sim):
+    flow = hass.config_entries.flow
+    form = await flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert (form["type"], form["step_id"], form["errors"]) == ("form", "user", {})
+    assert await is_explained(hass, form)
+    given = {"username": "Me@example.com", "password": PASSWORD}
+    result = await flow.async_configure(form["flow_id"], given)
+    assert (result["type"], result["title"]) == ("create_entry", "Me@example.com")
+    assert result["data"] == given
+    assert result["result"].unique_id == "me@example.com"
+
+
+# The password typed at first, what else is wrong, and what the form then says.
+LOGIN_ERRORS = pytest.mark.parametrize("typed, cause, error", [
+    ("mistyped", None, "invalid_auth"),
+    ("", None, "invalid_auth"),
     (PASSWORD, 503, "cannot_connect"),
+    (PASSWORD, 429, "cannot_connect"),
     (PASSWORD, 404, "unknown"),
+    (PASSWORD, RuntimeError("a bug"), "unknown"),
 ])
-async def test_login_errors(hass, sim, password, status, error):
-    sim.fail_status = status
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_USER},
-        data={"username": "me@example.com", "password": password})
-    assert result["errors"] == {"base": error}
+
+
+async def fail_then_log_in(hass, sim, flow_id, user_input, typed, cause, error):
+    """Get an error from a login form, then fix the cause and finish it."""
+    configure = hass.config_entries.flow.async_configure
+    with pytest.MonkeyPatch.context() as patch:
+        if isinstance(cause, Exception):
+            patch.setattr(BluelinkClient, "login", Mock(side_effect=cause))
+        else:
+            patch.setattr(sim, "fail_status", cause)
+        result = await configure(flow_id, {**user_input, "password": typed})
+    assert (result["type"], result["errors"]) == ("form", {"base": error})
+    return await configure(flow_id, {**user_input, "password": sim.password})
+
+
+@LOGIN_ERRORS
+async def test_login_after_an_error(hass, sim, typed, cause, error):
+    form = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await fail_then_log_in(
+        hass, sim, form["flow_id"], {"username": "me@example.com"}, typed, cause, error)
+    assert result["type"] == "create_entry"
+    assert result["data"] == {"username": "me@example.com", "password": PASSWORD}
+    assert result["result"].unique_id == "me@example.com"
+
+
+@LOGIN_ERRORS
+async def test_logging_in_again_after_an_error(hass, entry, sim, typed, cause, error):
+    sim.password = "new"
+    entry.async_start_reauth(hass)
+    await hass.async_block_till_done()
+    [started] = hass.config_entries.flow.async_progress()
+    form = await hass.config_entries.flow.async_configure(started["flow_id"])
+    assert (form["type"], form["step_id"], form["errors"]) == ("form", "reauth_confirm", {})
+    assert await is_explained(hass, form)
+    result = await fail_then_log_in(hass, sim, form["flow_id"], {}, typed, cause, error)
+    assert (result["type"], result["reason"]) == ("abort", "reauth_successful")
+    await hass.async_block_till_done()
+    assert hass.config_entries.async_entries(DOMAIN) == [entry]
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.data == {"username": "Me@example.com", "password": "new"}
+    assert entry.unique_id == "me@example.com"
 
 
 async def test_same_account_twice(hass, entry):

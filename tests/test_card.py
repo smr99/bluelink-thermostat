@@ -1,5 +1,6 @@
 """Loading the schedule card into dashboards."""
 
+import json
 import shutil
 import subprocess
 
@@ -17,7 +18,8 @@ async def test_card_is_served_and_loaded(hass, sim, monkeypatch):
     hass.config.components.add("frontend")
     await card.async_setup_card(hass)
     [url] = urls
-    assert url.startswith(f"{card.CARD_URL}?v=0.")
+    manifest = json.loads((card.CARD_PATH.parents[1] / "manifest.json").read_text())
+    assert url == f"{card.CARD_URL}?v={manifest['version']}"
     assert card.CARD_URL in {r.canonical for r in hass.http.app.router.resources()}
     assert card.CARD_PATH.is_file()
 

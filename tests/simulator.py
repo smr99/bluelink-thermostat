@@ -43,6 +43,9 @@ WHOLE_CELSIUS_STATE = {
 # A conventional system without auto mode is the default.
 AUTO = {"Installer_Setting_06": "1"}
 HEAT_PUMP = {"Installer_Setting_03": "4"}
+# With a humidity sensor, a humidifier and a dehumidifier.
+HUMIDITY = {"Status_03": "38", "Installer_Setting_10": "11",
+            "User_Setting_06": "35", "User_Setting_08": "60"}
 
 
 class Simulator:
@@ -54,11 +57,19 @@ class Simulator:
         self.serial = HALF_DEGREE_SERIAL
         self.online = True
         self.fail_status = None  # HTTP status for every request, if set
+        self.fail_writes = None  # HTTP status for every setting change, if set
+        self.fail_after = 0.6  # How long that takes, in seconds
+        self.retry_after = None  # Header to send along with either, if set
+        self.redirect_to = None  # Server to redirect every request to, if set
         self.state = {
-            "Status_01": "6800", "Status_03": "200", "Status_04": "0", "Status_05": "0", "Status_06": "00:00",
+            "Status_01": "6800", "Status_02": "30000", "Status_03": "200", "Status_04": "0", "Status_05": "0", "Status_06": "00:00",
+            "Status_08": "0", "Status_11": "19.6.5", "Status_16": "-43", "Status_20": "0",
+            "Status_17": "0", "Status_18": "0", "Status_19": "0", "User_Setting_11": "000000000",
+            "Installer_Setting_10": "00", "User_Setting_06": "10", "User_Setting_08": "80",
             "User_Setting_02": "1", "User_Setting_03": "0",
             "User_Setting_04": "42", "User_Setting_05": "50",
-            "Installer_Setting_03": "1", "Installer_Setting_06": "0",
+            "Installer_Setting_02": "2", "Installer_Setting_03": "1", "Installer_Setting_06": "0",
+            "Installer_Setting_08": "1",
             "Installer_Setting_07": "2", "Installer_Setting_09": "0",
             "Installer_Setting_11": "3207", "Installer_Setting_13": "3207",
             "WiFiSSID": "private-wifi", "timezone": "US/Eastern", "state_version": 7, "Status_14": "2",
@@ -76,6 +87,7 @@ class Simulator:
         self.undo = {}  # What the thermostat really has, for the "undone" plan
         self.writes = []  # (seconds, body)
         self.reads = []  # seconds
+        self.requests = []  # (seconds, path), for all requests
         sim = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -110,6 +122,8 @@ class Simulator:
     def flags(self):
         """Status_07: what is running, from the mode, fan and temperatures."""
         room = int(self.state.get("Status_01", 6800)) / 100
+        if room == 200:
+            room = 0  # Too cold to measure
         if self.state.get("Installer_Setting_09") == "0":
             room = (room - 32) / 1.8
         cold = room < int(self.state.get("User_Setting_04", 0)) / self.per_degree
@@ -120,9 +134,11 @@ class Simulator:
         heat = mode in ("1", "3", "4") and cold
         cool = mode in ("2", "5") and hot
         # A heat pump heats with its compressor, except in emergency heat.
-        pump = heat and mode != "3" and self.state.get("Installer_Setting_03") in ("3", "4", "5")
+        heat_pump = self.state.get("Installer_Setting_03") in ("3", "4", "5")
+        pump = heat and mode != "3" and heat_pump
+        valve = heat_pump and mode in ("2", "5")  # Stays on between calls
         fan = heat or cool or self.state.get("User_Setting_03") == "1"
-        return f"{cool or pump:d}0{heat and not pump:d}0{fan:d}0000"
+        return f"{cool or pump:d}0{heat and not pump:d}0{fan:d}{valve:d}000"
 
     def keep_gap(self, changed):
         """With auto enabled, move the setpoint that wasn't set, if they are too close."""
@@ -146,6 +162,10 @@ class Simulator:
                 "product": {"name": "Simulated", "vendor": {"name": "Braeburn"}},
                 "state_data": {"Status_07": self.flags(), **self.state},
             }
+
+    def devices(self):
+        """The thermostats on the account."""
+        return [self.device()]
 
     def apply(self, body):
         with self.lock:
@@ -187,8 +207,11 @@ class Simulator:
 
     def handle(self, request, body):
         path = request.path.split("?")[0]
+        self.requests.append((time.monotonic(), path))
+        if self.redirect_to:
+            return self.reply(request, 307, {}, Location=self.redirect_to + path)
         if self.fail_status:
-            return self.reply(request, self.fail_status, {})
+            return self.fail(request, self.fail_status)
         if path == f"{PATH}/rest-auth/login/":
             if body.get("password") != self.password:
                 return self.reply(request, 400, {})
@@ -196,11 +219,14 @@ class Simulator:
         if request.headers.get("Authorization") != f"Token {self.token}":
             return self.reply(request, 401, {})
         if path == f"{PATH}/devices/":
-            return self.reply(request, 200, [self.device()])
+            return self.reply(request, 200, self.devices())
         if path == f"{PATH}/devices/{UUID}/":
             self.reads.append(time.monotonic())
             return self.reply(request, 200, self.device())
         if path == f"{PATH}/manage/{UUID}/setstateattr/":
+            if self.fail_writes:
+                time.sleep(self.fail_after * self.scale)
+                return self.fail(request, self.fail_writes)
             step = self.plan[min(len(self.writes), len(self.plan) - 1)]
             self.writes.append((time.monotonic(), body))
             if step == "checkin" and time.monotonic() < self.awake_until:
@@ -226,9 +252,15 @@ class Simulator:
             return self.reply(request, 200, self.device())
         return self.reply(request, 404, {})
 
-    def reply(self, request, status, data):
+    def fail(self, request, status):
+        headers = {"Retry-After": self.retry_after} if self.retry_after else {}
+        return self.reply(request, status, {}, **headers)
+
+    def reply(self, request, status, data, **headers):
         payload = json.dumps(data).encode()
         request.send_response(status)
+        for name, value in headers.items():
+            request.send_header(name, value)
         request.send_header("Content-Type", "application/json")
         request.send_header("Content-Length", str(len(payload)))
         request.end_headers()

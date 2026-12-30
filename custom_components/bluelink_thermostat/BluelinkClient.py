@@ -3,6 +3,7 @@ import logging
 import re
 import threading
 from typing import NamedTuple
+from urllib.parse import quote
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -41,12 +42,26 @@ class BluelinkRateLimitError(BluelinkError):
         self.retry_after = retry_after
 
 
+class BluelinkRefusedError(BluelinkError):
+    """The BlueLink service answered that it won't do what was asked."""
+
+
 class BluelinkUnsupportedError(BluelinkError):
     """The request isn't safe for this thermostat's configuration."""
 
 
+def without_ids(message):
+    """Leave device IDs out of a message, since people share their logs."""
+    return re.sub(r"(/(?:devices|manage)/)[^/\s]+", r"\1...", message)
+
 def to_datetime(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+def to_datetime_with_zone(value):
+    parsed = to_datetime(value)
+    if parsed.tzinfo is None:
+        raise ValueError(f"No time zone: {value}")
+    return parsed
 
 def fahrenheitcents_to_celsius(fc):
     fc = float(fc)
@@ -78,13 +93,22 @@ class TemperatureScale(NamedTuple):
         """The smallest change to a setpoint, in degrees."""
         return 1 / self.per_degree
 
+    # Stored setpoints have at most two digits. Both of these raise ValueError for
+    # anything else, including NaN.
+
     def decode(self, value) -> float:
         """Convert a stored setpoint to degrees."""
-        return int(value) / self.per_degree
+        stored = int(value)
+        if not 0 <= stored <= 99:
+            raise ValueError(f"Not a stored setpoint: {value}")
+        return stored / self.per_degree
 
     def encode(self, degrees: float) -> str:
         """Convert degrees to a stored setpoint, padded as the app does."""
-        return f"{round(degrees * self.per_degree):02}"
+        stored = degrees * self.per_degree
+        if not 0 <= stored <= 99:
+            raise ValueError(f"Not a setpoint: {degrees} {self.unit}")
+        return f"{round(stored):02}"
 
 
 def decode_limits(value):
@@ -99,10 +123,12 @@ def decode_limits(value):
     return int(value[:split]), int(value[split:])
 
 # User_Setting_03 (the fan mode) confirmed via live diffing + a captured
-# setstateattr request: 0 -> Auto, 1 -> On, 3 -> Circulate. (2 is unused/
-# unseen so far.) FAN_MODE_TO_VALUE is derived from this so the two can't
-# drift out of sync.
-FAN_MODE_BY_VALUE = {"0": "auto", "1": "on", "3": "circulate"}
+# setstateattr request: 0 -> Auto, 1 -> On, 3 -> Circulate. 2 is from the
+# app's code: the fan follows the settings in the schedule. Only some
+# thermostats have that: see has_fan_program. FAN_MODE_TO_VALUE is derived from
+# this so the two can't drift out of sync.
+FAN_PROGRAM = "program"
+FAN_MODE_BY_VALUE = {"0": "auto", "1": "on", "2": FAN_PROGRAM, "3": "circulate"}
 FAN_MODE_TO_VALUE = {name: int(value) for value, name in FAN_MODE_BY_VALUE.items()}
 
 def fan_mode_from_user_setting_03(value):
@@ -126,16 +152,74 @@ HEATING_MODES = ("heat", EMERGENCY_HEAT, "auto_heat")
 # conventional, and 3, 4 and 5 are heat pumps with 1, 2 and 3 stages of heat.
 # The app offers emergency heat on these.
 EMERGENCY_HEAT_SYSTEMS = ("4", "5")
+HEAT_PUMP_SYSTEMS = ("3", "4", "5")
+# Named as in the installer guide: CONV 11 has 1 stage of heat and 1 of cool.
+SYSTEM_TYPE_BY_VALUE = {
+    "1": "conventional_11", "2": "conventional_22",
+    "3": "heat_pump_11", "4": "heat_pump_22", "5": "heat_pump_32"}
 # The app doesn't know what this one is either, but offers it no auto mode.
 UNKNOWN_SYSTEM = "6"
 
 def system_mode_from_user_setting_02(value):
     return SYSTEM_MODE_BY_VALUE.get(str(value), str(value))
 
-def humidity_from_status_03(value):
-    """Percent, or None without a humidity sensor, which the app knows by "200"."""
-    percent = int(value)
-    return percent if 0 <= percent <= 100 else None
+def measured_fahrenheit(value):
+    """Convert from hundredths of °F, or return None if it isn't a measurement.
+
+    200 °F is what the app knows as "LO", too cold to measure, and 300 °F is "HI",
+    too hot. The second also means that there is no outdoor sensor. So nothing from
+    200 up is a temperature.
+    """
+    degrees = float(value) / 100
+    return degrees if -100 <= degrees < 200 else None
+
+def measured_celsius(value):
+    return None if measured_fahrenheit(value) is None else fahrenheitcents_to_celsius(value)
+
+def battery_low_from_status_08(value):
+    """The app shows "OK" for 0 and "REPLACE" for anything else."""
+    return None if value == "" else str(value) != "0"
+
+def wifi_signal_from_status_16(value):
+    """Signal strength in dBm, which is always negative."""
+    dbm = int(value) if value != "" else 0
+    return dbm if -128 <= dbm < 0 else None
+
+def flag(value):
+    """Whether a flag is on, or None if that isn't known."""
+    return {"0": False, "1": True}.get(str(value))
+
+# The thermostat's reminders to change something, and the flags that are on when they
+# are due. User_Setting_11 has them in the same order.
+REMINDERS = {
+    "furnace_filter": "Status_17", "humidifier_pads": "Status_18",
+    "uv_bulbs": "Status_19"}
+
+# The app's names for the flags in Status_07. The first six are the terminals:
+# compressor stages 1 and 2, heat stages 1 and 2, the fan, and the valve that sets
+# whether a heat pump heats or cools. The app doesn't explain the last three.
+RELAYS = ("Y1", "Y2", "W1", "W2", "G", "O/B", "H", "A", "D")
+
+def relays_from_status_07(value):
+    """The names of the relays that are on, or None if that isn't known."""
+    flags = str(value)
+    if len(flags) != len(RELAYS) or set(flags) - {'0', '1'}:
+        return None
+    return tuple(name for name, flag in zip(RELAYS, flags) if flag == '1')
+
+def percent(value):
+    """A percentage, or None if it isn't one.
+
+    Status_03 is "200" without a humidity sensor, which is what the app looks for.
+    """
+    number = int(value)
+    return number if 0 <= number <= 100 else None
+
+# The humidity setpoints, from the app's code: where each is, the lowest and highest it
+# can be, and how far apart they have to be if the thermostat uses both.
+HUMIDITY_SETPOINT_KEYS = {"humidify": "User_Setting_06", "dehumidify": "User_Setting_08"}
+HUMIDITY_LIMITS = {"humidify": (10, 50), "dehumidify": (40, 80)}
+HUMIDITY_GAP = 10
 
 def hold_active_from_status_04(value):
     # Status_04 (Permanent Hold) confirmed via an isolated before/after
@@ -165,6 +249,10 @@ def diff_raw_status(old: dict, new: dict) -> dict:
     return changed
 
 
+# Fields that a warning was logged for. Once is enough: they are read at every poll.
+_not_understood = set()
+
+
 class JsonWrapper:
     def __init__(self, json_obj: dict, fields: dict[str, tuple[str, type, object]]):
         """
@@ -176,7 +264,7 @@ class JsonWrapper:
                 "timestamp": ("ts", to_datetime, None),
             }
         """
-        self._data = json_obj or {}
+        self._data = json_obj if isinstance(json_obj, dict) else {}
 
         # Normalize and store fields mapping as: attr -> (json_key, converter, default)
         normalized = {}
@@ -211,9 +299,11 @@ class JsonWrapper:
         try:
             return converter(value) if converter else value
         except Exception:
-            logger.exception(
-                "Conversion failed for json key '%s' with value: %r", json_key, value
-            )
+            # The value isn't logged, in case it is private. Otherwise, it is in the
+            # diagnostics download.
+            if json_key not in _not_understood:
+                _not_understood.add(json_key)
+                logger.warning("Ignoring %s: its value isn't understood", json_key)
             return default
 
     @property
@@ -252,17 +342,42 @@ class Device(JsonWrapper):
             'geofence_enabled': ('', None, False),
         })
 
+    # For the user. Use the name alone in the log, as serial numbers are private.
     def __str__(self): return f"{self.name} ({self.serial_number})"
 
     @property
     def status(self):
-        # Confirmed live: state_data never actually contains an 'online'
-        # key; the real indicator is 'is_online' at the top level of the
-        # device record, so it has to be carried in explicitly here.
-        state = dict(self._data.get('state_data', {}))
-        state['is_online'] = self._data.get('is_online')
-        state['device_last_seen'] = self._data.get('last_seen')
-        return ThermostatStatus(state, self.serial_number)
+        return status_from_record(self._data, self.serial_number)
+
+    @property
+    def model(self) -> str | None:
+        return self._product('name')
+
+    @property
+    def manufacturer(self) -> str | None:
+        return self._product('vendor', 'name')
+
+    def _product(self, *keys):
+        """Return text from the product's record, or None if it isn't there."""
+        value = self._data.get('product')
+        for key in keys:
+            value = value.get(key) if isinstance(value, dict) else None
+        return value if value and isinstance(value, str) else None
+
+
+def status_from_record(record: dict, serial_number) -> "ThermostatStatus":
+    """Read the state from a device's record.
+
+    Confirmed live: state_data never actually contains an 'online' key; the real
+    indicator is 'is_online' at the top level of the record, so it has to be
+    carried in explicitly here. So does when the thermostat last checked in.
+    """
+    state = record.get('state_data')
+    state = dict(state) if isinstance(state, dict) else {}
+    state['is_online'] = record.get('is_online')
+    state['device_last_seen'] = record.get('last_seen')
+    return ThermostatStatus(state, serial_number)
+
 
 SCHEDULE_PERIODS = ("morning", "day", "evening", "night")
 
@@ -290,7 +405,7 @@ class DaySchedule:
     """
 
     def __init__(self, raw: str, scale: TemperatureScale | None):
-        self._raw = raw or ""
+        self._raw = raw if isinstance(raw, str) else ""
         self._scale = scale
 
     @property
@@ -342,14 +457,31 @@ class ThermostatStatus(JsonWrapper):
         self._serial_number = serial_number
         super().__init__(status_info, {
             'online': ('is_online', str, 'False'),
+            'last_seen': ('device_last_seen', to_datetime_with_zone, None),
             # Always reported in Fahrenheit, whatever the thermostat shows.
-            'temperature_c': ('Status_01', fahrenheitcents_to_celsius, 0.0),
-            'temperature_f': ('Status_01', lambda value: float(value) / 100, 32.0),
-            'humidity': ('Status_03', humidity_from_status_03, None),
+            'temperature_c': ('Status_01', measured_celsius, None),
+            'temperature_f': ('Status_01', measured_fahrenheit, None),
+            # Only from the app's code. Taken to be in Fahrenheit like the room
+            # temperature, but the app doesn't convert it for a thermostat in
+            # Celsius, so that isn't certain.
+            'outdoor_temperature_f': ('Status_02', measured_fahrenheit, None),
+            'battery_low': ('Status_08', battery_low_from_status_08, None),
+            'wifi_signal': ('Status_16', wifi_signal_from_status_16, None),
+            'wifi_version': ('Status_11', str, ''),
+            # The app shows this as "Heat Pump Check Warning", on or off. None of the
+            # guides say what causes it.
+            'heat_pump_check': ('Status_20', flag, None),
+            'relays': ('Status_07', relays_from_status_07, None),
+            'system_type': (
+                'Installer_Setting_03',
+                lambda value: SYSTEM_TYPE_BY_VALUE.get(str(value)), None),
+            'humidity': ('Status_03', percent, None),
             # These are overridden below as @properties. They are only here
             # so that they show up in field_names.
             'unit': ('Installer_Setting_09', None, None),
             'setpoint': ('User_Setting_04', None, None),
+            'reminders': ('User_Setting_11', None, None),
+            'humidity_controls': ('Installer_Setting_10', None, None),
             'fan_mode': ('User_Setting_03', fan_mode_from_user_setting_03, 'auto'),
             'system_mode': ('User_Setting_02', system_mode_from_user_setting_02, 'unknown'),
             'hold_active': ('Status_04', hold_active_from_status_04, False),
@@ -394,24 +526,23 @@ class ThermostatStatus(JsonWrapper):
     def activity(self):
         """What the equipment is doing: "heating", "cooling", "fan" or "idle".
 
-        None if unknown. Status_07 is a row of flags. Seen live: the third is 1
-        while heating and the fifth while the fan runs. The first was 1 while
-        cooling, and all were 0 when idle, on another thermostat
-        (jahdaic/Braeburn-BlueLink-HA). That would make the first the
-        compressor, so it is taken to mean heating in the heating modes, as on
-        a heat pump. The app does the same.
+        None if unknown. Seen live: W1 and G while heating, G for the fan, and
+        that cooling works. Y1 is the compressor, so it means heating in the
+        heating modes, as on a heat pump. The app does the same.
         """
-        flags = str(self._data.get('Status_07', ''))
-        if len(flags) != 9 or set(flags) - {'0', '1'}:
+        if self.relays is None:
             return None
-        compressor, _, heat, _, fan = (flag == '1' for flag in flags[:5])
-        if heat or (compressor and self.system_mode in HEATING_MODES):
+        # O/B only sets the direction, and can stay on when nothing runs.
+        on = set(self.relays) - {'O/B'}
+        # W2 can be on alone: a heat pump whose backup heat burns fuel turns the
+        # compressor off to use it.
+        if on & {'W1', 'W2'} or ('Y1' in on and self.system_mode in HEATING_MODES):
             return 'heating'
-        if compressor:
+        if 'Y1' in on:
             return 'cooling'
-        if '1' in flags[1:4] + flags[5:]:
+        if on - {'G'}:
             return None  # Something unknown is running, so don't guess
-        return 'fan' if fan else 'idle'
+        return 'fan' if on else 'idle'
 
     @property
     def unit(self):
@@ -461,6 +592,56 @@ class ThermostatStatus(JsonWrapper):
         settings. Only then does it have an auto mode."""
         return (str(self._data.get('Installer_Setting_06')) == '1'
                 and str(self._data.get('Installer_Setting_03')) != UNKNOWN_SYSTEM)
+
+    @property
+    def has_fan_program(self) -> bool:
+        """Whether the fan can follow the schedule, by the app's rules. It isn't
+        offered on the models with half degrees, on a thermostat without a
+        schedule, or if the fan is locked to circulate."""
+        return (bool(self._serial_number)
+                and not self._serial_number.startswith(HALF_DEGREE_SERIALS)
+                and str(self._data.get('Installer_Setting_02')) in ('1', '2')
+                and str(self._data.get('Installer_Setting_08')) != '2')
+
+    @property
+    def is_heat_pump(self) -> bool:
+        return str(self._data.get('Installer_Setting_03')) in HEAT_PUMP_SYSTEMS
+
+    @property
+    def humidity_controls(self) -> tuple[str, ...]:
+        """Which humidity setpoints are in use: "humidify", "dehumidify", both or none.
+
+        By the app's rules. There has to be a humidity reading, and
+        Installer_Setting_10 has a digit for each, where 0 is off. The app doesn't
+        say what the other digits mean.
+        """
+        enabled = str(self._data.get('Installer_Setting_10'))
+        if self.humidity is None or not re.fullmatch(r"[0-9]{2}", enabled):
+            return ()
+        return tuple(
+            kind for kind, digit in zip(HUMIDITY_SETPOINT_KEYS, enabled) if digit != "0")
+
+    def humidity_setpoint(self, kind: str) -> int | None:
+        """The "humidify" or "dehumidify" setpoint in percent, or None if unknown."""
+        return self._safe_get_key(HUMIDITY_SETPOINT_KEYS[kind], percent, None)
+
+    @property
+    def reminders(self) -> dict[str, bool | None]:
+        """Whether each reminder is due, for the ones turned on at the thermostat.
+
+        The others are left out, as their flag is off whatever the state of the
+        filter. This is from the app's code, which only offers alerts for these:
+        User_Setting_11 has three digits for each, and 000 means off. The 7205 only
+        has the filter's, which its manual says is set to 30 to 365 days.
+        """
+        settings = re.fullmatch(
+            r"([0-9]{3})([0-9]{3})([0-9]{3})", str(self._data.get('User_Setting_11')))
+        if not settings:
+            return {}
+        return {
+            name: flag(self._data.get(key))
+            for (name, key), setting in zip(REMINDERS.items(), settings.groups())
+            if setting != "000"}
 
     @property
     def has_emergency_heat(self) -> bool:
@@ -516,6 +697,8 @@ class BluelinkClient:
         # Initialize attributes to safe defaults to avoid AttributeError on access.
         self._auth_token = None
         self._devices = []
+        # Whether the service has refused the username or password.
+        self._refused = False
 
         # allow injecting a session (useful for tests); otherwise create one with retries
         write_session = session
@@ -556,7 +739,16 @@ class BluelinkClient:
         self._write_session.close()
 
     def login(self):
-        self._auth_token = self.get_auth_token()
+        """Log in. With raise_errors, once the service refuses the username or
+        password, only calling this tries them again: too many failures could get
+        the account locked."""
+        self._refused = False
+        try:
+            self._auth_token = self.get_auth_token()
+        except BluelinkAuthError:
+            self._refused = True
+            self._auth_token = None
+            raise
         return self._auth_token is not None
 
     def get_auth_token(self):
@@ -576,7 +768,7 @@ class BluelinkClient:
             token = data.get("key")
         except (ValueError, AttributeError) as e:
             return self._fail(BluelinkError(f"Failed to parse login response: {e}"))
-        if not token:
+        if not token or not isinstance(token, str):
             return self._fail(BluelinkError("Login response had no token"))
         return token
 
@@ -586,10 +778,11 @@ class BluelinkClient:
         resp = self._authed_request("get", url)
         if resp:
             try:
-                data = resp.json() or []
+                data = resp.json()
                 if not isinstance(data, list):
                     raise ValueError("expected a list")
-                self._devices = [Device(d) for d in data]
+                # Without an ID, a thermostat can't be read or changed.
+                self._devices = [device for device in map(Device, data) if device.uuid]
             except ValueError as e:
                 self._devices = self._fail(
                     BluelinkError(f"Failed to decode device list JSON: {e}")) or []
@@ -598,14 +791,18 @@ class BluelinkClient:
         return self._devices
 
     def get_device_status(self, device):
-        url = f'{BASE_URL}/devices/{device.uuid}/'
+        url = f"{BASE_URL}/devices/{quote(device.uuid, safe='')}/"
         resp = self._authed_request("get", url)
         if resp:
             try:
-                return self._status_from_response(resp.json(), device)
+                record = resp.json()
+                state = record.get('state_data')
+                if not state or not isinstance(state, dict):
+                    raise ValueError("it has no state")
+                return status_from_record(record, device.serial_number)
             except (ValueError, AttributeError) as e:
                 return self._fail(
-                    BluelinkError(f"Failed to decode device status for {device}: {e}"))
+                    BluelinkError(f"Failed to decode device status for {device.name}: {e}"))
         else:
             return None
 
@@ -657,9 +854,11 @@ class BluelinkClient:
         21C -> 42, 22C -> 44, 24C -> 48). User_Setting_04 is the heat
         setpoint and User_Setting_05 the cool one, and only the one
         matching the current system_mode is actually live. Pass the mode
-        and scale if they're already known. Otherwise this method fetches
-        the current status first, and writes nothing if that fails or
-        doesn't say how the thermostat stores setpoints.
+        and scale if they're already known, having checked the setpoint
+        against setpoint_limits. Otherwise this method fetches the current
+        status first, and writes nothing if that fails or doesn't say how the
+        thermostat stores setpoints. It raises ValueError if the setpoint is
+        outside the thermostat's limits.
 
         Setting this also appeared to engage Status_05 ("Override") as a
         side effect when done outside the dedicated Hold menu -- that's
@@ -669,13 +868,17 @@ class BluelinkClient:
         if mode is None or scale is None:
             status = self.get_device_status(device)
             if status is None:
-                logger.warning("Setpoint not sent: couldn't read the settings of %s", device)
+                logger.warning(
+                    "Setpoint not sent: couldn't read the settings of %s", device.name)
                 return None
             mode = mode or status.system_mode
             scale = scale or status.scale
             if scale is None:
                 return self._fail(BluelinkUnsupportedError(
-                    f"Setpoint not sent: the temperature unit of {device} is unknown"))
+                    f"Setpoint not sent: the temperature unit of {device.name} is unknown"))
+            low, high = status.setpoint_limits(mode) or DEFAULT_LIMITS[scale.unit][::-1]
+            if not low <= degrees <= high:
+                raise ValueError(f"Setpoints must be from {low:g} to {high:g} {scale.unit}")
         key = ThermostatStatus.setpoint_key(mode)
         return self._set_device_attribute(device, key, scale.encode(degrees))
 
@@ -687,6 +890,20 @@ class BluelinkClient:
         return self._set_device_attributes(device, {
             ThermostatStatus.setpoint_key(mode): scale.encode(degrees)
             for mode, degrees in setpoints.items() if degrees is not None})
+
+    def set_humidity(self, device, **setpoints: int):
+        """Set the "humidify" or "dehumidify" setpoint, or both, in percent.
+
+        From the app's code, which sends them as numbers in one request like this.
+        It has never been tried on a real thermostat. It raises ValueError if one is
+        outside the limits.
+        """
+        for kind, number in setpoints.items():
+            low, high = HUMIDITY_LIMITS[kind]
+            if not low <= number <= high:
+                raise ValueError(f"The {kind} setpoint must be from {low} to {high}%")
+        return self._set_device_attributes(device, {
+            HUMIDITY_SETPOINT_KEYS[kind]: number for kind, number in setpoints.items()})
 
     def set_hold(self, device, active: bool):
         """Engage or release Permanent Hold.
@@ -747,28 +964,18 @@ class BluelinkClient:
         only get_device_status() should be trusted for actual field
         values.
         """
-        url = f'{BASE_URL}/manage/{device.uuid}/setstateattr/?wait=True'
+        url = f"{BASE_URL}/manage/{quote(device.uuid, safe='')}/setstateattr/?wait=True"
         resp = self._authed_request(
             "post", url, session=self._write_session, timeout=self._write_timeout,
             json=attributes)
         if resp:
             try:
-                return self._status_from_response(resp.json(), device)
+                return status_from_record(resp.json(), device.serial_number)
             except (ValueError, AttributeError) as e:
                 return self._fail(BluelinkError(
-                    f"Failed to decode response for setting {attributes} on {device}: {e}"))
+                    f"Failed to decode response for setting {attributes} on {device.name}: {e}"))
         else:
             return None
-
-    def _status_from_response(self, data: dict, device) -> ThermostatStatus:
-        # Confirmed live: state_data never actually contains an 'online'
-        # key; the real indicator is 'is_online' at the top level of the
-        # response, so it has to be carried in explicitly here.
-        state = dict(data.get('state_data', {}))
-        state['is_online'] = data.get('is_online')
-        # Likewise top-level: when the thermostat last checked in.
-        state['device_last_seen'] = data.get('last_seen')
-        return ThermostatStatus(state, device.serial_number)
 
     def _fail(self, error: BluelinkError):
         """Raise error, or log it and return None, depending on raise_errors."""
@@ -782,6 +989,9 @@ class BluelinkClient:
         logs in again and retries once."""
         token = self._auth_token
         for attempt in range(2):
+            if self._refused:
+                return self._fail(BluelinkAuthError(
+                    "Not logged in, as the username or password was refused"))
             headers = {
                 "Authorization": f"Token {token}" if token else "",
                 "Content-Type": "application/json",
@@ -795,8 +1005,8 @@ class BluelinkClient:
                 return self._fail(e)
 
             with self._login_lock:
-                # Another thread may have logged in while this one waited.
-                if self._auth_token == token and not self.login():
+                # Another thread may have tried to log in while this one waited.
+                if self._auth_token == token and not self._refused and not self.login():
                     return None
                 token = self._auth_token
 
@@ -812,11 +1022,15 @@ class BluelinkClient:
 
     def _send(self, method: str, url: str, session=None, timeout=None, **kwargs):
         """Perform an HTTP request, raising a BluelinkError on failure."""
-        what = f"{method.upper()} {url}"
+        what = without_ids(f"{method.upper()} {url}")
         try:
             func = getattr(session or self._session, method.lower())
-            resp = func(url, timeout=timeout or self._timeout, **kwargs)
+            # The service isn't known to redirect. Following one could send the
+            # password to another server, or without encryption.
+            resp = func(url, timeout=timeout or self._timeout, allow_redirects=False, **kwargs)
             resp.raise_for_status()
+            if resp.status_code >= 300:
+                raise BluelinkError(f"Unexpected redirect {what} -> {resp.status_code}")
             return resp
         except requests.HTTPError as e:
             status = e.response.status_code if e.response is not None else None
@@ -826,10 +1040,11 @@ class BluelinkClient:
                 raise BluelinkAuthError(message) from e
             if status == 429:
                 retry_after = e.response.headers.get("Retry-After", "")
-                raise BluelinkRateLimitError(
-                    message, int(retry_after) if retry_after.isdigit() else None) from e
+                seconds = int(retry_after) if re.fullmatch(r"[0-9]{1,9}", retry_after) else None
+                raise BluelinkRateLimitError(message, seconds) from e
             if status is not None and status >= 500:
                 raise BluelinkConnectionError(message) from e
-            raise BluelinkError(message) from e
+            raise BluelinkRefusedError(message) from e
         except requests.RequestException as e:
-            raise BluelinkConnectionError(f"Request failed {what} -> {e}") from e
+            raise BluelinkConnectionError(
+                f"Request failed {what} -> {without_ids(str(e))}") from e

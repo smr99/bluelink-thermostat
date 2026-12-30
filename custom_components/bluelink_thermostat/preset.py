@@ -29,8 +29,7 @@ def current_preset(coordinator: BluelinkCoordinator, uuid: str) -> str | None:
     )
 
 
-@callback
-def async_request_preset(
+async def async_request_preset(
     coordinator: BluelinkCoordinator, uuid: str, preset: str
 ) -> None:
     """Follow the schedule, or engage a hold or override."""
@@ -54,7 +53,7 @@ def async_request_preset(
             else:
                 client.set_hold(device, False)
 
-    writer.async_request(
+    await writer.async_request(
         Change(
             PRESET,
             preset,

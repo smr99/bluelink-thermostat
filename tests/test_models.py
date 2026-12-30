@@ -58,15 +58,16 @@ def test_fan_mode_from_user_setting_03():
     # Confirmed via live diffing + a captured setstateattr request.
     assert fan_mode_from_user_setting_03("0") == "auto"
     assert fan_mode_from_user_setting_03("1") == "on"
+    assert fan_mode_from_user_setting_03("2") == "program"
     assert fan_mode_from_user_setting_03("3") == "circulate"
 
 
 def test_fan_mode_from_user_setting_03_unknown_value_passes_through():
-    assert fan_mode_from_user_setting_03("2") == "2"
+    assert fan_mode_from_user_setting_03("4") == "4"
 
 
 def test_fan_mode_to_value_is_the_inverse_mapping():
-    assert FAN_MODE_TO_VALUE == {"auto": 0, "on": 1, "circulate": 3}
+    assert FAN_MODE_TO_VALUE == {"auto": 0, "on": 1, "program": 2, "circulate": 3}
 
 
 def test_system_mode_from_user_setting_02():
@@ -241,7 +242,8 @@ def test_device_status_defaults_when_no_state_data():
 
     status = device.status
     assert status.online == "False"
-    assert status.temperature_c == 0.0
+    assert status.temperature_c is None
+    assert status.temperature_f is None
     assert status.setpoint is None
     assert status.fan_mode == "auto"
     assert status.system_mode == "unknown"
@@ -257,7 +259,8 @@ def test_device_status_defaults_when_no_state_data():
 def test_thermostat_status_defaults_on_empty_input():
     status = ThermostatStatus({})
     assert status.online == "False"
-    assert status.temperature_c == 0.0
+    assert status.temperature_c is None
+    assert status.temperature_f is None
     assert status.setpoint is None
     assert status.fan_mode == "auto"
     assert status.system_mode == "unknown"
@@ -312,7 +315,18 @@ def test_thermostat_status_reads_system_mode_from_user_setting_02():
     ("100010000", "0", "cooling"),
     ("100010000", "1", "heating"),  # A heat pump, presumably
     ("101010000", "1", "heating"),
-    ("000110000", "1", None),  # Something unknown is running
+    ("000100000", "1", "heating"),  # A heat pump's fuel-burning backup heat
+    ("000110000", "0", "heating"),
+    ("000001000", "2", "idle"),  # Only a heat pump's valve
+    ("000001000", "1", "idle"),
+    ("000011000", "2", "fan"),
+    ("100011000", "2", "cooling"),
+    ("100011000", "1", "heating"),
+    ("110010000", "2", "cooling"),  # Second stage
+    ("111110000", "1", "heating"),
+    ("010010000", "2", None),  # Something unknown is running
+    ("000000100", "1", None),
+    ("000010010", "1", None),
     ("000010001", "1", None),
     ("0000100", "1", None),
     ("00002000x", "1", None),

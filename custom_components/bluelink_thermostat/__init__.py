@@ -2,7 +2,7 @@
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.typing import ConfigType
 
 from .BluelinkClient import BluelinkClient as Client
@@ -15,7 +15,6 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 PLATFORMS = [
     Platform.BINARY_SENSOR,
-    Platform.BUTTON,
     Platform.CALENDAR,
     Platform.CLIMATE,
     Platform.SENSOR,
@@ -39,8 +38,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: BluelinkConfigEntry) -> 
     coordinator = BluelinkCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    _remove_old_buttons(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+def _remove_old_buttons(hass: HomeAssistant, entry: BluelinkConfigEntry) -> None:
+    """Remove the buttons for cancelling a hold, which versions before 0.17.0 had."""
+    registry = er.async_get(hass)
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if entity.domain == Platform.BUTTON:
+            registry.async_remove(entity.entity_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: BluelinkConfigEntry) -> bool:

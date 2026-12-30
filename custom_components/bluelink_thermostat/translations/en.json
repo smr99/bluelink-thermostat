@@ -5,8 +5,12 @@
         "title": "Log in to BlueLink",
         "description": "Use the same account as the BlueLink Smart Connect mobile app.",
         "data": {
-          "username": "Username",
+          "username": "Email",
           "password": "Password"
+        },
+        "data_description": {
+          "username": "The email address that you log in to the app with.",
+          "password": "The password that you log in to the app with. Home Assistant saves it, so that it can log in by itself."
         }
       },
       "reauth_confirm": {
@@ -14,13 +18,16 @@
         "description": "BlueLink no longer accepts the saved password for {username}.",
         "data": {
           "password": "Password"
+        },
+        "data_description": {
+          "password": "The password that you log in to the app with now."
         }
       }
     },
     "error": {
       "cannot_connect": "Could not reach BlueLink. Try again shortly.",
-      "invalid_auth": "BlueLink rejected the username or password.",
-      "unknown": "Unexpected response from BlueLink. See the log for details."
+      "invalid_auth": "BlueLink rejected the email address or password.",
+      "unknown": "Something unexpected went wrong. See the log for details."
     },
     "abort": {
       "already_configured": "This account is already set up.",
@@ -33,7 +40,8 @@
         "state_attributes": {
           "fan_mode": {
             "state": {
-              "circulate": "Circulate"
+              "circulate": "Circulate",
+              "program": "Follow schedule"
             }
           },
           "preset_mode": {
@@ -49,11 +57,18 @@
     "binary_sensor": {
       "geofence": {
         "name": "Geofencing"
-      }
-    },
-    "button": {
-      "cancel_hold": {
-        "name": "Cancel hold"
+      },
+      "heat_pump_check": {
+        "name": "Heat pump check"
+      },
+      "furnace_filter": {
+        "name": "Furnace filter"
+      },
+      "humidifier_pads": {
+        "name": "Humidifier pads"
+      },
+      "uv_bulbs": {
+        "name": "UV bulbs"
       }
     },
     "calendar": {
@@ -70,6 +85,12 @@
       "target_temperature": {
         "name": "Target temperature"
       },
+      "outdoor_temperature": {
+        "name": "Outdoor temperature"
+      },
+      "wifi_signal": {
+        "name": "Wi-Fi signal"
+      },
       "override_until": {
         "name": "Override until"
       },
@@ -84,6 +105,25 @@
           "evening": "Evening",
           "night": "Night"
         }
+      },
+      "active_relays": {
+        "name": "Active relays",
+        "state": {
+          "none": "None"
+        }
+      },
+      "system_type": {
+        "name": "System type",
+        "state": {
+          "conventional_11": "Conventional, 1 heat / 1 cool",
+          "conventional_22": "Conventional, 2 heat / 2 cool",
+          "heat_pump_11": "Heat pump, 1 heat / 1 cool",
+          "heat_pump_22": "Heat pump, 2 heat / 2 cool",
+          "heat_pump_32": "Heat pump, 3 heat / 2 cool"
+        }
+      },
+      "wifi_version": {
+        "name": "Wi-Fi firmware version"
       },
       "wifi_ssid": {
         "name": "Wi-Fi network"
@@ -103,8 +143,35 @@
     }
   },
   "exceptions": {
+    "change_refused": {
+      "message": "BlueLink refused this change to {name}: {change}."
+    },
+    "rate_limited": {
+      "message": "BlueLink is getting too many requests, so this change to {name} wasn't made: {change}. Try again in {seconds} seconds."
+    },
+    "login_refused": {
+      "message": "BlueLink no longer accepts the password, so this change to {name} wasn't made: {change}. Log in again under Settings > Devices & services."
+    },
+    "changed_elsewhere": {
+      "message": "The setting was changed elsewhere meanwhile, so Home Assistant stopped this change to {name}: {change}. Check it and try again."
+    },
+    "unexpected_error": {
+      "message": "Something unexpected went wrong, so this change to {name} may not have been made: {change}. See the log for details."
+    },
     "no_setpoint_when_off": {
       "message": "Choose heat or cool before setting a temperature."
+    },
+    "no_humidity_when_off": {
+      "message": "Choose heat or cool before setting the humidity, as the thermostat has a setpoint for each."
+    },
+    "not_a_setpoint": {
+      "message": "The temperature must be a number that the thermostat can be set to."
+    },
+    "calendar_range": {
+      "message": "The schedule can only be listed for up to {days} days at a time."
+    },
+    "calendar_date": {
+      "message": "The schedule can't be listed for dates that far away."
     },
     "wrong_setpoints_for_mode": {
       "message": "Give a low and a high temperature in heat/cool mode, or a single temperature in heat or cool mode."

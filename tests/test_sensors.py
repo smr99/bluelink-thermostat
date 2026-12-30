@@ -16,7 +16,7 @@ from tests.test_writes import call, settle
 
 OFF_BY_DEFAULT = {
     "wifi_ssid": "private-wifi", "timezone": "US/Eastern", "state_version": "7",
-    "mcu_update_attempt": "0", "mcu_update_last_version": "7.1", "geofence_enabled": "off",
+    "system_type": "conventional_11", "wifi_version": "19.6.5", "mcu_update_attempt": "0", "mcu_update_last_version": "7.1", "geofence_enabled": "off",
 }
 
 

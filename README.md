@@ -1,9 +1,11 @@
 # BlueLink thermostat for Home Assistant
 
-Controls Braeburn BlueLink Smart Connect thermostats through the BlueLink
-cloud service. It uses the mobile app's private API, worked out by observation,
-so it may stop working if that service changes. This project isn't affiliated with
-Braeburn.
+Controls [Braeburn](https://braeburnonline.com/) BlueLink Smart Connect thermostats
+through the BlueLink cloud service. These are Wi-Fi thermostats for heating and cooling
+systems, including heat pumps, that are normally controlled from Braeburn's mobile app.
+
+It uses the mobile app's private API, worked out by observation, so it may stop working
+if that service changes. This project isn't affiliated with Braeburn.
 
 Requires Home Assistant 2026.12 or later.
 
@@ -15,14 +17,19 @@ Requires Home Assistant 2026.12 or later.
    Home Assistant configuration yourself.
 2. Restart Home Assistant.
 3. Go to **Settings > Devices & services > Add integration**, choose
-   **BlueLink Thermostat**, and log in with your mobile app account.
+   **BlueLink Thermostat**, and log in with your mobile app account:
+   - **Email**: the email address that you log in to the BlueLink Smart Connect app with.
+   - **Password**: the password that you log in to the app with.
+
+Home Assistant keeps the password in its own storage and backups, as it does for other
+integrations. It is only sent to BlueLink, over HTTPS.
 
 ## What you get
 
-Each thermostat has a climate entity, a button to cancel a hold, a schedule
-calendar, sensors, and a diagnostics download. The climate entity has off, heat
-and cool modes, a setpoint, fan modes, and these presets. Some thermostats also have
-[auto and emergency heat](#auto-and-emergency-heat).
+Each thermostat has a climate entity, a schedule calendar, sensors, and a diagnostics
+download. The climate entity has off, heat and cool modes, a setpoint, fan modes, and
+these presets. Some thermostats also have [auto and emergency
+heat](#auto-and-emergency-heat), or a [humidity setpoint](#humidity-setpoint).
 
 | Preset | Meaning |
 |---|---|
@@ -34,13 +41,15 @@ Changing the setpoint while following the schedule also starts an override.
 
 It also shows whether the system is heating, cooling, only running the fan, or idle,
 in the `hvac_action` attribute. This is what the thermostat last reported, so it can be
-a few minutes behind. Which signal means cooling was worked out on another model.
+a few minutes behind.
+
+The fan modes are auto, on and circulate. Some thermostats also have **Follow schedule**,
+which uses the fan settings in the schedule. That hasn't been tried on a real one.
 
 Turning the climate entity on returns it to the last mode used, or to heat if that
 isn't known.
 
-The **Cancel hold** button returns the thermostat to its schedule, like choosing
-Schedule. It is unavailable unless a hold is active.
+To cancel a hold, choose the Schedule preset.
 
 Thermostats set to Celsius or Fahrenheit both work. Setpoints are in steps of 1 °F, or
 0.5 °C or 1 °C depending on the model. Home Assistant converts them if it uses the other
@@ -50,15 +59,26 @@ unit. So far this has only been tried on a real thermostat in Celsius with steps
 The **Schedule** calendar shows the thermostat's weekly schedule, with an event
 for each period and its setpoint for the current mode. It is read-only and
 doesn't show holds or overrides. Event times assume that the thermostat's clock
-agrees with Home Assistant's time zone.
+agrees with Home Assistant's time zone. It can list up to a year at a time.
 
 The sensors are:
 
 - Temperature, and target temperature, which is the setpoint for the current mode and is
-  unknown when the thermostat is off. In heat/cool mode, it is the one in use now. Both have long-term statistics, so you can graph
-  one against the other.
-- Humidity, only if the thermostat has a humidity sensor. This hasn't been tried on a
-  real one.
+  unknown when the thermostat is off. In heat/cool mode, it is the one in use now. Both
+  have long-term statistics, so you can graph one against the other. The temperature is
+  unknown if the room is too hot or too cold for the thermostat to measure.
+- Humidity and outdoor temperature, only if the thermostat has a sensor for them. The
+  climate entity shows the humidity too. These haven't been tried on a real one. If the
+  outdoor temperature is wrong, please open an issue.
+- Battery, which says when the thermostat's batteries need replacing, and Wi-Fi signal.
+- Active relays: which of the thermostat's outputs are on, by their terminal names, such
+  as `W1, G` for heat and fan.
+- Heat pump check, only on heat pumps: a warning from the thermostat. This hasn't been
+  tried on a real one.
+- Furnace filter, humidifier pads and UV bulbs: the thermostat's own reminders to change
+  them. Each only appears once it is turned on in the thermostat's user options, and not
+  every model has all three. It shows a problem when the change is due, until you reset it
+  at the thermostat. These haven't been tried on a real one.
 - The time an override ends, as the thermostat's own clock shows it.
 - Online status and when the thermostat last checked in.
 - Schedule period: morning, day, evening or night. Its attributes list the
@@ -67,8 +87,10 @@ The sensors are:
   the thermostat's own unit, which `temperature_unit` gives. While an edit
   is in progress they show the requested schedule, `edited_days` lists its days,
   and `edit_status` is `waiting`, `checking` or `failed`.
-- Off until you enable them: Wi-Fi network, account timezone, geofencing, state
-  version, and firmware update details.
+- Off until you enable them: Wi-Fi network, Wi-Fi firmware version, system type, account
+  timezone, geofencing, state version, and firmware update details. They hardly ever
+  change, or are only useful for finding faults. To enable one, open it from the
+  thermostat's device page, then its settings.
 
 The diagnostics download has everything the thermostat reports, with names,
 locations, identifiers and credentials removed. Get it from the menu beside your
@@ -87,6 +109,32 @@ manual and BlueLink's own web app. Please report how they work for you.
 - **Emergency heat** is a switch, only on heat pumps with two or three stages of heat. The
   climate entity shows it as heat. Turning it off returns to the mode used before.
 
+### Humidity setpoint
+
+This hasn't been tried on a real thermostat either, only against a simulator that follows
+BlueLink's own web app. Please report how it works for you.
+
+You only have it if the thermostat has a humidity sensor, and has humidifying or
+dehumidifying enabled in its installer settings. In the climate entity's dialog, the
+droplet below the dial switches the dial to humidity. You can also [add it to the
+Thermostat card](#mode-preset-and-fan-on-the-thermostat-card), or use the
+`climate.set_humidity` action. The visual automation editor only offers 30 to 99% for
+that action, so use YAML for lower values.
+
+Home Assistant only has room for one humidity setpoint. If the thermostat uses both, the
+mode decides which one it is:
+
+| Mode | Setpoint | Range |
+|---|---|---|
+| Heat, emergency heat | Humidify | 10 to 50% |
+| Cool | Dehumidify | 40 to 80% |
+| Heat/cool | Humidify while the thermostat is on heat, dehumidify while it is on cool | As above |
+| Off | None, so it can't be changed | |
+
+The two have to be at least 10% apart. One that is set too close moves the other, as in
+BlueLink's web app. If the thermostat only uses one of them, you have that one in every
+mode, even off.
+
 ## Mode, preset and fan on the Thermostat card
 
 Home Assistant's own Thermostat card shows only the setpoint and temperature at
@@ -104,6 +152,11 @@ code editor** and add this below the `type` and `entity` lines:
 
 They appear below the dial. `style: icons` shows buttons instead, but the presets are
 easier to tell apart by name.
+
+If the thermostat has a [humidity setpoint](#humidity-setpoint), add **Target humidity**
+for a slider, or this in the code editor:
+
+      - type: target-humidity
 
 ## Editing the schedule
 
@@ -166,9 +219,46 @@ show one that the thermostat never received, and then drop it about 3 minutes
 later. If that happens the edit is sent again, for up to 15 minutes in all. An
 edit stops if the same days are changed elsewhere meanwhile.
 
+If BlueLink no longer accepts the password, changes stop at once and Home Assistant asks
+you to log in again. It doesn't keep trying, as that could get the account locked.
+
 When nothing is changing, thermostats are polled every 15 seconds.
 
-To see each attempt, turn on debug logging for the integration.
+To see each attempt, and when a thermostat goes offline and comes back, turn on debug
+logging for the integration.
+
+### When an action fails
+
+Any action that changes something waits up to 3 seconds for BlueLink's answer. It fails if
+BlueLink refuses the change, is getting too many requests, or no longer accepts the
+password. The change isn't sent again, and the real value returns. An automation stops at
+an action that fails, unless that step has `continue_on_error: true`.
+
+An action doesn't fail if BlueLink can't be reached, or hasn't answered after 3 seconds.
+That is on purpose. BlueLink is sometimes offline for a short time, and it usually takes
+about 7 seconds to answer, as it waits for the thermostat. So Home Assistant goes on
+sending the change, as above, and a notification appears if it never applies.
+
+While a thermostat is unavailable, Home Assistant skips actions on it without an error.
+
+### When a thermostat goes offline
+
+A thermostat's connection to BlueLink can drop for a few seconds, even several times an
+hour. So it only becomes unavailable after 60 seconds offline. Until then its last values
+stay on show, and changes are still sent. The Connectivity sensor shows every drop at once.
+
+## Removing it
+
+1. Remove any **BlueLink schedule** card from your dashboards.
+2. Go to **Settings > Devices & services** and choose **BlueLink Thermostat**. In the menu
+   beside your account, choose **Delete**. This also deletes its entities and the saved
+   password, although older backups still have them.
+3. In the Marketplace (HACS), choose **Remove** in the integration's menu. If you copied the
+   files yourself, delete the `custom_components/bluelink_thermostat` folder instead.
+4. Restart Home Assistant.
+
+The thermostat keeps its settings and schedule, including any hold. Your BlueLink account
+isn't affected.
 
 ## Development
 
@@ -176,8 +266,9 @@ To see each attempt, turn on debug logging for the integration.
     .venv/bin/pip install -r requirements-dev.txt
 
 `dev-app.py` is a desktop tool for exploring the API with a real account. Run it
-with `.venv/bin/python dev-app.py`. It needs `BLUELINK_USERNAME` and
+with `.venv/bin/python dev-app.py`. It needs `BLUELINK_USERNAME` (your email address) and
 `BLUELINK_PASSWORD`, which can be set via environment variables or stored in a `.env` file.
+Don't share its log, `dev-app.log`: it has a login token and private details.
 
 ### Automated Tests
 

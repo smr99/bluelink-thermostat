@@ -22,9 +22,15 @@ from .BluelinkClient import (
 )
 from .const import DOMAIN, LOGGER
 
-PASSWORD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+# BlueLink calls this a username, but only accepts an email address.
+USERNAME = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")
+)
+PASSWORD = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
+)
 USER_SCHEMA = vol.Schema(
-    {vol.Required(CONF_USERNAME): str, vol.Required(CONF_PASSWORD): PASSWORD}
+    {vol.Required(CONF_USERNAME): USERNAME, vol.Required(CONF_PASSWORD): PASSWORD}
 )
 REAUTH_SCHEMA = vol.Schema({vol.Required(CONF_PASSWORD): PASSWORD})
 
@@ -34,6 +40,8 @@ class BluelinkConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _async_try_login(self, username: str, password: str) -> dict[str, str]:
         """Try to log in, returning form errors."""
+        if not username or not password:
+            return {"base": "invalid_auth"}
 
         def login() -> None:
             client = BluelinkClient(username, password, raise_errors=True)
@@ -51,6 +59,9 @@ class BluelinkConfigFlow(ConfigFlow, domain=DOMAIN):
         except BluelinkError as err:
             LOGGER.error("Unexpected response while logging in: %s", err)
             return {"base": "unknown"}
+        except Exception:
+            LOGGER.exception("Unexpected error while logging in")
+            return {"base": "unknown"}
         return {}
 
     async def async_step_user(
@@ -58,16 +69,18 @@ class BluelinkConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Ask for the account's credentials."""
         errors: dict[str, str] = {}
+        shown: dict[str, str] = {}  # Not the password: it shouldn't be sent back
         if user_input is not None:
-            username = user_input[CONF_USERNAME]
+            username = user_input[CONF_USERNAME].strip()
+            shown[CONF_USERNAME] = username
             await self.async_set_unique_id(username.lower())
             self._abort_if_unique_id_configured()
             errors = await self._async_try_login(username, user_input[CONF_PASSWORD])
             if not errors:
-                return self.async_create_entry(title=username, data=user_input)
+                return self.async_create_entry(title=username, data=user_input | shown)
         return self.async_show_form(
             step_id="user",
-            data_schema=self.add_suggested_values_to_schema(USER_SCHEMA, user_input),
+            data_schema=self.add_suggested_values_to_schema(USER_SCHEMA, shown),
             errors=errors,
         )
 

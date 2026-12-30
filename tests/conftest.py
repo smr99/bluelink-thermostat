@@ -13,7 +13,7 @@ from homeassistant import auth, bootstrap, config_entries, loader
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 
-from custom_components.bluelink_thermostat import BluelinkClient, writer
+from custom_components.bluelink_thermostat import BluelinkClient, coordinator, writer
 from custom_components.bluelink_thermostat.const import DOMAIN
 from tests.simulator import PASSWORD, Simulator
 
@@ -29,6 +29,9 @@ def sim(monkeypatch):
     monkeypatch.setattr(writer, "CONFIRM_POLL_INTERVAL", writer.CONFIRM_POLL_INTERVAL * SCALE)
     monkeypatch.setattr(writer, "RESEND_INTERVAL", writer.RESEND_INTERVAL * SCALE)
     monkeypatch.setattr(writer, "GIVE_UP_AFTER", writer.GIVE_UP_AFTER * SCALE)
+    monkeypatch.setattr(writer, "FIRST_REPLY_WAIT", writer.FIRST_REPLY_WAIT * SCALE)
+    # Most tests don't wait for this. See test_brief_drops.py.
+    monkeypatch.setattr(coordinator, "OFFLINE_GRACE", 0)
     yield simulator
     simulator.stop()
 

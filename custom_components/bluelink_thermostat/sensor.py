@@ -13,6 +13,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import (
     PERCENTAGE,
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     WEEKDAYS,
     EntityCategory,
     UnitOfTemperature,
@@ -20,7 +21,11 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .BluelinkClient import FAHRENHEIT, HEATING_MODES, SCHEDULE_PERIODS
+from .BluelinkClient import (
+    FAHRENHEIT,
+    SCHEDULE_PERIODS,
+    SYSTEM_TYPE_BY_VALUE,
+)
 from .coordinator import BluelinkConfigEntry, BluelinkCoordinator, Thermostat
 from .entity import BluelinkEntity, async_add_per_thermostat
 from .schedule import (
@@ -29,7 +34,7 @@ from .schedule import (
     current_schedule,
     schedule_attributes,
 )
-from .setpoint import current_mode, current_setpoint
+from .setpoint import current_setpoint, setpoint_in_use
 
 PARALLEL_UPDATES = 0
 
@@ -53,6 +58,11 @@ def _override_until(thermostat: Thermostat) -> str | None:
     return status.override_until if status.override_active else None
 
 
+def _active_relays(thermostat: Thermostat) -> str | None:
+    relays = thermostat.status.relays
+    return None if relays is None else ", ".join(relays) or "none"
+
+
 SENSORS = (
     BluelinkSensorDescription(
         key="temperature",
@@ -60,9 +70,7 @@ SENSORS = (
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         suggested_display_precision=1,
-        value=lambda t: (
-            t.status.temperature_c if "Status_01" in t.status.raw else None
-        ),
+        value=lambda t: t.status.temperature_c,
         needs_online=True,
     ),
     BluelinkSensorDescription(
@@ -73,6 +81,43 @@ SENSORS = (
         value=lambda t: t.status.humidity,
         needs_online=True,
         supported=lambda t: t.status.humidity is not None,
+    ),
+    BluelinkSensorDescription(
+        key="outdoor_temperature",
+        translation_key="outdoor_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
+        suggested_display_precision=1,
+        value=lambda t: t.status.outdoor_temperature_f,
+        needs_online=True,
+        supported=lambda t: t.status.outdoor_temperature_f is not None,
+    ),
+    BluelinkSensorDescription(
+        key="wifi_signal",
+        translation_key="wifi_signal",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value=lambda t: t.status.wifi_signal,
+        needs_online=True,
+    ),
+    BluelinkSensorDescription(
+        key="active_relays",
+        translation_key="active_relays",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value=_active_relays,
+        needs_online=True,
+    ),
+    BluelinkSensorDescription(
+        key="system_type",
+        translation_key="system_type",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(SYSTEM_TYPE_BY_VALUE.values()),
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value=lambda t: t.status.system_type,
     ),
     BluelinkSensorDescription(
         key="override_until",
@@ -97,6 +142,7 @@ SENSORS = (
         )
         for key, value in {
             "wifi_ssid": lambda t: t.status.wifi_ssid or None,
+            "wifi_version": lambda t: t.status.wifi_version or None,
             "timezone": lambda t: t.status.timezone or None,
             "state_version": lambda t: t.status.state_version or None,
             "mcu_update_attempt": lambda t: (
@@ -151,7 +197,7 @@ class BluelinkSensor(BluelinkEntity, SensorEntity):
     def available(self) -> bool:
         """Return whether the value is current."""
         return super().available and (
-            self.thermostat.online or not self.entity_description.needs_online
+            self.thermostat.available or not self.entity_description.needs_online
         )
 
     @property
@@ -179,7 +225,7 @@ class BluelinkTargetSensor(BluelinkEntity, SensorEntity):
     @property
     def available(self) -> bool:
         """Return whether the setpoint is current."""
-        return super().available and self.thermostat.online
+        return super().available and self.thermostat.available
 
     @property
     def native_unit_of_measurement(self) -> str:
@@ -191,13 +237,8 @@ class BluelinkTargetSensor(BluelinkEntity, SensorEntity):
     @property
     def native_value(self) -> float | None:
         """Return the setpoint for the current mode, or None if off."""
-        mode = current_mode(self.coordinator, self._uuid)
-        # The thermostat starts on heat when it is changed to auto.
-        if mode in (*HEATING_MODES, "auto"):
-            return current_setpoint(self.coordinator, self._uuid, "heat")
-        if mode in ("cool", "auto_cool"):
-            return current_setpoint(self.coordinator, self._uuid, "cool")
-        return None
+        kind = setpoint_in_use(self.coordinator, self._uuid)
+        return current_setpoint(self.coordinator, self._uuid, kind) if kind else None
 
 
 class BluelinkScheduleSensor(BluelinkEntity, SensorEntity):
@@ -222,7 +263,7 @@ class BluelinkScheduleSensor(BluelinkEntity, SensorEntity):
     @property
     def available(self) -> bool:
         """Return whether the period is current."""
-        return super().available and self.thermostat.online
+        return super().available and self.thermostat.available
 
     @property
     def native_value(self) -> str | None:

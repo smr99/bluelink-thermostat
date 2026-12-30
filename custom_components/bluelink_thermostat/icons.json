@@ -2,10 +2,13 @@
   "services": {"set_schedule": {"service": "mdi:calendar-edit"}},
   "entity": {
     "binary_sensor": {"geofence": {"default": "mdi:map-marker-radius"}},
-    "button": {"cancel_hold": {"default": "mdi:calendar-sync"}},
     "calendar": {"schedule": {"default": "mdi:calendar-clock"}},
     "sensor": {
       "target_temperature": {"default": "mdi:thermostat"},
+      "outdoor_temperature": {"default": "mdi:home-thermometer-outline"},
+      "active_relays": {"default": "mdi:electric-switch"},
+      "system_type": {"default": "mdi:hvac"},
+      "wifi_version": {"default": "mdi:chip"},
       "override_until": {"default": "mdi:timer-outline"},
       "schedule": {"default": "mdi:calendar-clock"},
       "wifi_ssid": {"default": "mdi:wifi"},

@@ -23,8 +23,11 @@ CLIMATE = "climate.hallway"
 
 
 async def call(hass, service, **data):
+    """Use an action of the climate entity. Returns how long that took."""
+    start = time.monotonic()
     await hass.services.async_call(
         "climate", service, {"entity_id": CLIMATE, **data}, blocking=True)
+    return (time.monotonic() - start) / SCALE
 
 
 def attr(hass, name):
@@ -85,9 +88,9 @@ async def test_dropped_change_is_resent(hass, entry, sim, dropped):
 async def test_change_that_never_applies(hass, entry, sim):
     # At the real limit, so this one takes 24 s.
     sim.plan = ["drop"]
-    await call(hass, "set_temperature", temperature=23)
+    took = await call(hass, "set_temperature", temperature=23)
     assert attr(hass, "temperature") == 23
-    assert 239 <= await settle(hass, entry) <= 246
+    assert 239 <= took + await settle(hass, entry) <= 246
     assert 20 <= len(sim.writes) <= 25
     assert attr(hass, "temperature") == 21
     [note] = notifications(hass).values()
@@ -245,7 +248,7 @@ async def test_schedule_preset_releases_whichever_is_active(hass, entry, sim, ac
 
 
 async def test_failed_requests_count_as_unapplied(hass, entry, sim):
-    sim.fail_status = 404
+    sim.fail_status = 503
     await call(hass, "set_fan_mode", fan_mode="on")
     await asyncio.sleep(5 * SCALE)
     sim.fail_status = None
@@ -265,8 +268,8 @@ async def test_unload_with_change_pending(hass, entry, sim):
 async def test_idle_thermostat_gets_change_at_next_check_in(hass, entry, sim):
     sim.plan = ["checkin"]
     sim.check_in_after(95)
-    await call(hass, "set_temperature", temperature=23)
-    assert 94 <= await settle(hass, entry) <= 105
+    took = await call(hass, "set_temperature", temperature=23)
+    assert 94 <= took + await settle(hass, entry) <= 105
     assert attr(hass, "temperature") == 23
     assert not notifications(hass)
 
@@ -276,8 +279,8 @@ async def test_check_in_triggers_immediate_resend(hass, entry, sim, monkeypatch)
     monkeypatch.setattr(writer, "RESEND_INTERVAL", 1000)
     sim.plan = ["checkin"]
     sim.check_in_after(30)
-    await call(hass, "set_temperature", temperature=23)
-    assert 30 <= await settle(hass, entry) <= 40
+    took = await call(hass, "set_temperature", temperature=23)
+    assert 30 <= took + await settle(hass, entry) <= 40
     assert len(sim.writes) == 2
     assert sim.state["User_Setting_04"] == "46"
 
